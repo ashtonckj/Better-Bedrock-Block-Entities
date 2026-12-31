@@ -1,0 +1,98 @@
+{
+    "resource_pack_name": "bbbe",
+    "texture_name": "atlas.terrain",
+    "padding": 8,
+    "num_mip_levels": 4,
+    "texture_data": {
+        "bbbe_chest": {
+            "textures": "textures/entity/chest/normal"
+        },
+        "bbbe_chest_double": {
+            "textures": "textures/entity/chest/double_normal"
+        },
+        "bbbe_trapped_chest": {
+            "textures": "textures/entity/chest/trapped"
+        },
+        "bbbe_trapped_chest_double": {
+            "textures": "textures/entity/chest/trapped_double"
+        },
+        "bbbe_ender_chest": {
+            "textures": "textures/entity/chest/ender"
+        },
+        "bbbe_copper_chest_default": {
+            "textures": "textures/entity/chest/copper_default"
+        },
+        "bbbe_copper_chest_default_double": {
+            "textures": "textures/entity/chest/copper_default_double"
+        },
+        "bbbe_copper_chest_exposed": {
+            "textures": "textures/entity/chest/copper_exposed"
+        },
+        "bbbe_copper_chest_exposed_double": {
+            "textures": "textures/entity/chest/copper_exposed_double"
+        },
+        "bbbe_copper_chest_weathered": {
+            "textures": "textures/entity/chest/copper_weathered"
+        },
+        "bbbe_copper_chest_weathered_double": {
+            "textures": "textures/entity/chest/copper_weathered_double"
+        },
+        "bbbe_copper_chest_oxidized": {
+            "textures": "textures/entity/chest/copper_oxidized"
+        },
+        "bbbe_copper_chest_oxidized_double": {
+            "textures": "textures/entity/chest/copper_oxidized_double"
+        },
+        "bbbe_shulker_black": {
+            "textures": "textures/entity/shulker/shulker_black"
+        },
+        "bbbe_shulker_blue": {
+            "textures": "textures/entity/shulker/shulker_blue"
+        },
+        "bbbe_shulker_brown": {
+            "textures": "textures/entity/shulker/shulker_brown"
+        },
+        "bbbe_shulker_cyan": {
+            "textures": "textures/entity/shulker/shulker_cyan"
+        },
+        "bbbe_shulker_gray": {
+            "textures": "textures/entity/shulker/shulker_gray"
+        },
+        "bbbe_shulker_green": {
+            "textures": "textures/entity/shulker/shulker_green"
+        },
+        "bbbe_shulker_light_blue": {
+            "textures": "textures/entity/shulker/shulker_light_blue"
+        },
+        "bbbe_shulker_lime": {
+            "textures": "textures/entity/shulker/shulker_lime"
+        },
+        "bbbe_shulker_magenta": {
+            "textures": "textures/entity/shulker/shulker_magenta"
+        },
+        "bbbe_shulker_orange": {
+            "textures": "textures/entity/shulker/shulker_orange"
+        },
+        "bbbe_shulker_pink": {
+            "textures": "textures/entity/shulker/shulker_pink"
+        },
+        "bbbe_shulker_purple": {
+            "textures": "textures/entity/shulker/shulker_purple"
+        },
+        "bbbe_shulker_red": {
+            "textures": "textures/entity/shulker/shulker_red"
+        },
+        "bbbe_shulker_silver": {
+            "textures": "textures/entity/shulker/shulker_silver"
+        },
+        "bbbe_shulker_undyed": {
+            "textures": "textures/entity/shulker/shulker_undyed"
+        },
+        "bbbe_shulker_white": {
+            "textures": "textures/entity/shulker/shulker_white"
+        },
+        "bbbe_shulker_yellow": {
+            "textures": "textures/entity/shulker/shulker_yellow"
+        }
+    }
+}
