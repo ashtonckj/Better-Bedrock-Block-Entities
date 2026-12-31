@@ -44,6 +44,7 @@ struct Part {
     void const* block{}; // the block permutation this was made for
     Shape       shape;
     AtlasRect   atlas;
+    bool        keepsTerrain{}; // the block has terrain of its own next to the model, like the posts of a bell
 
     std::atomic<bool>          wanted{true};
     std::atomic<std::int64_t>  bakedAt{0};  // ms, 0 while the latest build does not contain it
@@ -72,6 +73,9 @@ struct Settings {
     std::int64_t reconsiderMs{5000};
     int          maxAttempts{5};
     std::int64_t forgetMs{300000};
+    std::int64_t graceMs{400};     // how long an announced actor waits for the game's own rebuild
+    std::size_t  crowd{1000};      // from this many actors waiting for their first mesh, new ones are not drawn at all
+    std::int64_t crowdMs{3000};    // but only for this long
 };
 
 struct Counts {
@@ -105,6 +109,49 @@ public:
         return update(it->second, state.animating, now);
     }
 
+    // The same for an actor that just appeared in the world. The game is about to build the mesh around it anyway, so
+    // this asks for a rebuild only if that one turns out not to contain it.
+    template <class MakeParts>
+    void announce(ActorState const& state, std::int64_t now, MakeParts&& makeParts) {
+        std::lock_guard const guard(mRecordMutex);
+        auto const            it = mRecords.find(state.actor);
+        if (it != mRecords.end()) {
+            if (it->second.matches(state) && !it->second.parts.empty()) return;
+            retire(it->second);
+        }
+        Record record;
+        record.pos         = state.pos;
+        record.block       = state.block;
+        record.paired      = state.paired;
+        record.parts       = makeParts();
+        record.createdAt   = now;
+        record.lastSeen    = now;
+        record.attempts    = 1;
+        record.lastRequest = now - settings.retryMs + settings.graceMs;
+        for (auto const& part : record.parts) publish(part);
+        mRecords.insert_or_assign(state.actor, std::move(record));
+    }
+
+    // Moves everything that is on screen as terrain and at rest to the end of a list and returns how many entries are
+    // left at the front. `describe` works as for removeBaked().
+    template <class List, class Describe>
+    std::size_t partitionResting(List& list, Describe&& describe) {
+        std::lock_guard const guard(mRecordMutex);
+        auto const            middle = std::partition(list.begin(), list.end(), [&](auto const& entry) {
+            std::optional<ActorState> const state = describe(entry);
+            return !state || state->animating || !isResting(*state);
+        });
+        return static_cast<std::size_t>(middle - list.begin());
+    }
+
+    [[nodiscard]] bool rests(ActorState const& state) {
+        std::lock_guard const guard(mRecordMutex);
+        return isResting(state);
+    }
+
+    // Call once per frame.
+    void nextFrame() { mWaitingBefore = mWaiting.exchange(0); }
+
     // Removes everything from a render queue that is on screen as terrain and at rest. This runs for every container in
     // view on every frame. `describe` returns the state (its block is not looked at) or nullopt to keep the entry.
     template <class Queue, class Describe>
@@ -124,8 +171,8 @@ public:
         });
     }
 
-    // The game started drawing this geometry for a sub-chunk.
-    void shown(Pos const& subChunk, void const* geometry);
+    // The game started drawing this geometry for a sub-chunk. Returns true if that changed anything for our parts.
+    bool shown(Pos const& subChunk, void const* geometry);
 
     // Every urgent rebuild and up to `limit` others.
     [[nodiscard]] std::vector<RebuildRequest> takeRebuilds(std::size_t limit);
@@ -255,6 +302,7 @@ private:
     std::unordered_map<Pos, bool, PosHash>  mRebuilds; // sub-chunk -> urgent
     RestingSet                              mResting;
     std::uint64_t                           mSeenLosses{};
+    std::atomic<std::size_t>                mWaiting{}, mWaitingBefore{};
 
     mutable std::shared_mutex                 mPartMutex;
     std::unordered_map<Pos, PartPtr, PosHash> mParts;

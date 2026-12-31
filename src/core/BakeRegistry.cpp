@@ -56,6 +56,12 @@ bool BakeRegistry::update(Record& record, bool animating, std::int64_t now) {
     // Drawing now would show both the old and the new look, so wait for the mesh, but not forever.
     if (!covered) {
         record.coveredSince = -1;
+        // Thousands of new containers, say from /fill, take seconds to mesh and would stall the game if they were all
+        // drawn one by one until then. Ordinary blocks are not visible before their mesh either.
+        if (wanted) {
+            mWaiting.fetch_add(1, std::memory_order_relaxed);
+            return mWaitingBefore.load() >= settings.crowd && now - record.createdAt < settings.crowdMs;
+        }
         return false;
     }
     if (record.coveredSince < 0) record.coveredSince = now;
@@ -72,15 +78,15 @@ void BakeRegistry::built(Pos const& subChunk, void const* geometry, std::vector<
     mBuilds.insert_or_assign(geometry, Build{++mSerial, std::move(parts)});
 }
 
-void BakeRegistry::shown(Pos const& subChunk, void const* geometry) {
+bool BakeRegistry::shown(Pos const& subChunk, void const* geometry) {
     std::lock_guard const guard(mScreenMutex);
     auto const            build = mBuilds.find(geometry);
-    if (build == mBuilds.end()) return;
+    if (build == mBuilds.end()) return false;
     mReportsScreen.store(true);
     auto& chunk = mShownChunks[subChunk];
     // Every camera reports on its own, so this can be old news.
     auto const serial = build->second.serial;
-    if (serial <= chunk.serial) return;
+    if (serial <= chunk.serial) return false;
 
     auto parts = build->second.parts;
     for (auto const& part : parts) part->onScreen.store(serial);
@@ -97,7 +103,9 @@ void BakeRegistry::shown(Pos const& subChunk, void const* geometry) {
         auto const old = mBuilds.find(chunk.geometry);
         if (old != mBuilds.end() && old->second.serial == chunk.serial) mBuilds.erase(old);
     }
-    chunk = {geometry, serial, std::move(parts)};
+    bool const any = !parts.empty() || !chunk.parts.empty();
+    chunk          = {geometry, serial, std::move(parts)};
+    return any;
 }
 
 bool BakeRegistry::isCovered(Pos const& pos) const {
@@ -165,6 +173,9 @@ void BakeRegistry::sweep(std::int64_t now) {
     std::erase_if(mRecords, [&](auto& entry) {
         auto& record = entry.second;
         if (now - record.lastSeen < settings.forgetMs) return false;
+        // At rest on screen, so nobody has to look at it for it to be in use.
+        for (auto const& part : record.parts)
+            if (part->onScreen.load() != 0) return false;
         for (auto const& part : record.parts) unpublish(part);
         return true;
     });
