@@ -1,30 +1,109 @@
-# LeviLamina Mod Template
+# Better Bedrock Block Entities
+
+A client-side [LeviLamina](https://github.com/LiteLDev/LeviLamina) mod for Minecraft Bedrock on Windows that makes
+large storage rooms cheaper to draw.
+
+Bedrock draws every chest, ender chest and shulker box as a separate model, every frame. This mod builds closed ones
+into the terrain mesh, next to ordinary blocks, and goes back to the normal model only while a lid is moving. It brings
+the idea of [Better Block Entities](https://modrinth.com/mod/better-block-entities) for Java Edition to Bedrock; no code
+is shared with that mod.
 
 > [!WARNING]
-> Remember to change the [LICENSE](LICENSE) file when you use this template
+> Early version. Try it on a world you have a backup of. It only changes rendering and never touches world data.
 
-Mod Template for LeviLamina
+## Supported blocks
 
-## Usage
+| Block                                             | Built into terrain |
+| ------------------------------------------------- | ------------------ |
+| Chest, trapped chest (single and double)          | Yes                |
+| Copper chests, all oxidation stages, waxed or not | Yes                |
+| Ender chest                                       | Yes                |
+| Shulker boxes, all colors and directions          | Yes                |
+| Signs, beds, banners, bells, pots, heads, ...     | Not yet, vanilla   |
 
-For detailed instructions, see the [LeviLamina Documentation](https://docs.levimc.org/LeviLamina/developer_guides/tutorials/create_your_first_mod/)
+## Requirements
 
-1. Generate a new repository from this template
-2. Clone the new repository
-3. Change the mod name and the expected LeviLamina version in `xmake.lua`
-4. Update `lip.toml` (the [lip](https://github.com/LiteLDev/lip) package of your mod): set `id` to your repository path, `version` to the version you will release (the release tag without the leading `v`), `[info]`, the LeviLamina version ranges (the client entry depends on the bare LeviLamina id with a range above its last tooth.json release, 26.60.6; see the comment in `lip.toml`), the asset file names (the release workflow uploads `<repository name>-server-windows-x64.zip` and `<repository name>-client-windows-x64.zip`) and the mod directory (the target name in `xmake.lua`)
-5. Add your code.
-6. Run `xmake f -y -p windows -a x64 -m release` in the root of the repository
-7. Run `xmake` to build the mod.
+- Minecraft Bedrock 1.26.60 for Windows with the LeviLamina 26.60 **client**, for example installed with LeviLauncher
 
-After a successful build, you will find mod in `bin/`
+The mod hooks internal game functions, so it needs a new build for every Minecraft release line.
 
-## Contributing
+## Install
 
-Ask questions by creating an issue.
+1. Close the game.
+2. Copy the `BetterBedrockBlockEntities` folder into the `mods` folder of your instance. It must look like this:
 
-PRs accepted.
+   ```
+   mods/BetterBedrockBlockEntities/BetterBedrockBlockEntities.dll
+   mods/BetterBedrockBlockEntities/manifest.json
+   mods/BetterBedrockBlockEntities/resource_packs/BetterBedrockBlockEntities/...
+   ```
+
+3. Start the game. The bundled resource pack is loaded automatically; there is nothing to activate.
+
+## Commands
+
+| Command        | What it does                                                     |
+| -------------- | ---------------------------------------------------------------- |
+| `/bbbe status` | Shows how many block entities are baked and how many draws it saves |
+| `/bbbe off`    | Back to vanilla rendering, for comparing                         |
+| `/bbbe on`     | Turns it on again                                                |
+
+## Configuration
+
+`mods/BetterBedrockBlockEntities/config/config.json`, read when the game starts:
+
+| Option            | Default | Meaning                                                                               |
+| ----------------- | ------- | ------------------------------------------------------------------------------------- |
+| `enabled`         | `true`  | The same switch as `/bbbe on` and `/bbbe off`                                         |
+| `chests`          | `true`  | Normal, trapped and copper chests                                                     |
+| `enderChests`     | `true`  | Ender chests                                                                          |
+| `shulkerBoxes`    | `true`  | Shulker boxes                                                                         |
+| `animations`      | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
+| `handoffMs`       | `250`   | How long a container is drawn both ways after baking. Raise it if closed lids flicker |
+| `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick                                             |
+
+## Known limits
+
+- Containers are baked the first time you look at them, so a big storage room takes a moment to settle.
+- When you open a container, its closed lid can stay visible for a moment until the terrain is rebuilt.
+- Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
+
+## Build
+
+Needs Visual Studio 2022 with the C++ workload, [LLVM](https://github.com/llvm/llvm-project/releases) (`clang-cl`) and
+[xmake](https://xmake.io).
+
+```powershell
+xmake f -y -p windows -a x64 -m release
+xmake
+```
+
+The first run compiles LeviLamina itself, which takes a while. Two things can stop it:
+
+- `Filename too long`: run `xmake g --pkg_cachedir=C:\xc` and `git config --global core.longpaths true` once.
+- `The paging file is too small`: too many compilers at once for the memory. Install the packages with fewer jobs first:
+
+  ```powershell
+  xmake f -y --require=n -p windows -a x64 -m release
+  xmake require -y -j3
+  ```
+
+The mod ends up in `bin/BetterBedrockBlockEntities`. The tests need no game:
+
+```powershell
+xmake build core-tests
+xmake run core-tests
+```
+
+### How it works
+
+- `src/core/Model` holds the chest and shulker box models and maps their faces to the vanilla textures.
+- `src/core/BakeRegistry` decides what is baked. A container is hidden only after the mesher has reported it as baked,
+  so if anything fails the vanilla renderer simply keeps drawing it.
+- `src/render/Renderer` hooks the block entity dispatcher and the chunk mesher.
+- `src/render/Emitter` lets the game tessellate a box and replaces its texture coordinates.
+- `resource_packs` adds the vanilla container textures to the terrain atlas by path, so texture packs keep working.
 
 ## License
 
-CC0-1.0 © LeviMC(LiteLDev)
+[CC0-1.0](LICENSE)
