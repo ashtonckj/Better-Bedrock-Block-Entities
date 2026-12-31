@@ -16,10 +16,16 @@ namespace bbbe::render {
 
 namespace {
 
-// Whether a set bit in the face mask means "draw" is not documented, so the first chest finds out.
-constexpr unsigned long long DrawMask = 0x3F;
-constexpr unsigned long long SkipMask = 0x00;
-std::atomic<int>             gFaceMask{-1};
+// Neither the meaning of a set bit in the face mask nor the order of the bits is documented. The first cuboid finds out
+// the meaning; the order is taken to be the game's face ids until a face shows up that was not asked for.
+enum class MaskMeaning : int { Unknown, Draw, Skip };
+constexpr unsigned       AllFaces = 0x3F;
+std::atomic<MaskMeaning> gMaskMeaning{MaskMeaning::Unknown};
+std::atomic<bool>        gMaskOrderKnown{true};
+
+std::bitset<6> maskFor(unsigned faces, MaskMeaning meaning) {
+    return std::bitset<6>{meaning == MaskMeaning::Skip ? ~faces & AllFaces : faces};
+}
 
 // Restores the shape the game had selected, also when a cuboid fails halfway.
 class ShapeScope {
@@ -107,45 +113,64 @@ bool emitPart(
         if (!bounds) continue;
         shape.select(*bounds, block, pos);
 
-        auto const first      = positions.size();
-        auto const tessellate = [&](unsigned long long mask) {
-            blocks.tessellateBlockInWorld(tessellator, block, pos, std::bitset<6>{mask}, nullptr);
-            return positions.size() != first;
+        auto const tessellate = [&](unsigned faces, MaskMeaning meaning) {
+            auto const before = positions.size();
+            blocks.tessellateBlockInWorld(tessellator, block, pos, maskFor(faces, meaning), nullptr);
+            return positions.size() != before;
         };
-        int const known = gFaceMask.load(std::memory_order_relaxed);
-        if (known >= 0) {
-            tessellate(static_cast<unsigned long long>(known));
-        } else {
+        // Textures the quads added since `first`. Hidden faces collapse to a point, which the GPU discards.
+        enum class Result { Ok, HiddenFace, Unexpected };
+        auto const finish = [&](std::size_t first) {
+            auto const last = positions.size();
+            if ((last - first) % 4 != 0 || uvs.size() != last) return Result::Unexpected;
+            bool hiddenFace = false;
+            for (auto quad = first; quad < last; quad += 4) {
+                auto const mapped = mapVertices(
+                    part,
+                    cuboid,
+                    std::span<glm::vec3 const, 4>{positions.data() + quad, 4},
+                    pos,
+                    tessellator.mPostTransformOffset.get()
+                );
+                if (!mapped) return Result::Unexpected;
+                hiddenFace = hiddenFace || !mapped->visible;
+                for (int i = 0; i < 4; ++i) {
+                    auto const& uv = mapped->uv[i];
+                    uvs[quad + i]  = {
+                        part.atlas.u0 + (part.atlas.u1 - part.atlas.u0) * uv.u,
+                        part.atlas.v0 + (part.atlas.v1 - part.atlas.v0) * uv.v
+                    };
+                    if (pbr.size() == last) pbr[quad + i] = part.atlas.pbrHandle;
+                    if (!mapped->visible) positions[quad + i] = positions[quad];
+                }
+            }
+            return hiddenFace ? Result::HiddenFace : Result::Ok;
+        };
+
+        auto const first   = positions.size();
+        auto       meaning = gMaskMeaning.load(std::memory_order_relaxed);
+        if (meaning == MaskMeaning::Unknown) {
             // A shulker box walled in on all sides legitimately has no faces, so only a result settles it.
-            for (auto const mask : {DrawMask, SkipMask}) {
-                if (!tessellate(mask)) continue;
-                gFaceMask.store(static_cast<int>(mask), std::memory_order_relaxed);
+            for (auto const candidate : {MaskMeaning::Draw, MaskMeaning::Skip}) {
+                if (!tessellate(AllFaces, candidate)) continue;
+                gMaskMeaning.store(candidate, std::memory_order_relaxed);
                 break;
             }
+            if (finish(first) == Result::Unexpected) return false;
+            continue;
         }
-
-        auto const last = positions.size();
-        if ((last - first) % 4 != 0 || uvs.size() != last) return false;
-        for (auto quad = first; quad < last; quad += 4) {
-            auto const mapped = mapVertices(
-                part,
-                cuboid,
-                std::span<glm::vec3 const, 4>{positions.data() + quad, 4},
-                pos,
-                tessellator.mPostTransformOffset.get()
-            );
-            if (!mapped) return false;
-            for (int i = 0; i < 4; ++i) {
-                auto const& uv = mapped->uv[i];
-                uvs[quad + i]  = {
-                    part.atlas.u0 + (part.atlas.u1 - part.atlas.u0) * uv.u,
-                    part.atlas.v0 + (part.atlas.v1 - part.atlas.v0) * uv.v
-                };
-                if (pbr.size() == last) pbr[quad + i] = part.atlas.pbrHandle;
-                // Interior faces collapse to a point, which the GPU discards.
-                if (!mapped->visible) positions[quad + i] = positions[quad];
-            }
+        if (gMaskOrderKnown.load(std::memory_order_relaxed)) {
+            tessellate(core::visibleFaces(part.shape, cuboid), meaning);
+            auto const result = finish(first);
+            if (result == Result::Unexpected) return false;
+            if (result == Result::Ok) continue;
+            // The bits are in another order, so faces may be missing as well: drop these and take all of them.
+            gMaskOrderKnown.store(false, std::memory_order_relaxed);
+            for (auto i = first; i < positions.size(); ++i) positions[i] = positions[first];
         }
+        auto const again = positions.size();
+        tessellate(AllFaces, meaning);
+        if (finish(again) == Result::Unexpected) return false;
     }
     return true;
 }

@@ -65,12 +65,15 @@ struct Shape {
     Rotation  rotation{};
 };
 
-inline constexpr int MaxCuboids = 3;
+inline constexpr int MaxCuboids = 8;
 
 [[nodiscard]] int cuboidCount(ModelKind kind);
 
 // Bounds of one cuboid in block space, or nullopt if this half does not contain it.
 [[nodiscard]] std::optional<Box> cuboidBounds(Shape const& shape, int cuboid);
+
+// Faces of cuboidBounds() that can be seen from outside the closed model: bit n is Face n.
+[[nodiscard]] std::uint8_t visibleFaces(Shape const& shape, int cuboid);
 
 struct MappedQuad {
     bool                 visible{}; // false: an interior face that must not be drawn

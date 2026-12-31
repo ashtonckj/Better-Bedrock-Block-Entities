@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 
 namespace bbbe::core {
 
@@ -11,6 +12,12 @@ namespace {
 enum ModelFace : std::uint8_t { XMax, XMin, Top, Bottom, Front, Back };
 
 constexpr std::uint8_t bit(ModelFace face) { return static_cast<std::uint8_t>(1u << face); }
+
+constexpr std::uint8_t allBut(std::initializer_list<ModelFace> faces) {
+    std::uint8_t hidden = 0b111111;
+    for (auto const face : faces) hidden = static_cast<std::uint8_t>(hidden & ~bit(face));
+    return hidden;
+}
 
 struct Cuboid {
     Vec3f        min, max;       // the part that is drawn
@@ -42,16 +49,29 @@ constexpr Model chestModel(float width, float textureWidth) {
 constexpr Model SingleChest = chestModel(16, 64);
 constexpr Model DoubleChest = chestModel(32, 128);
 
-// Base and lid walls share a plane; their cut-outs complement each other, so this one needs alpha testing.
-constexpr Model ShulkerBox{
-    {{
-        {{0, 8, 0}, {16, 16, 16}, {0, 8, 0}, {16, 8, 16}, 0, 28, bit(Top)},
-        {{0, 0, 0}, {16, 12, 16}, {0, 0, 0}, {16, 12, 16}, 0, 0, bit(Bottom)},
-        {},
-    }},
-    2,
-    {64, 64},
-};
+// Between y 8 and 12 the walls of lid and base share a plane: the lid has only its corners there and the base only a
+// tooth in the middle of each side. The mesher draws this layer without transparency, so just those parts are emitted.
+constexpr Model shulkerModel() {
+    constexpr Vec3f LidMin{0, 0, 0}, LidDim{16, 12, 16}, BaseMin{0, 8, 0}, BaseDim{16, 8, 16};
+    constexpr auto  FrontBack = allBut({Front, Back});
+    constexpr auto  Sides     = allBut({XMin, XMax});
+    return {
+        {{
+            {{0, 0, 0}, {16, 8, 16}, LidMin, LidDim, 0, 0, bit(Bottom)},
+            {{0, 8, 0}, {4, 12, 16}, LidMin, LidDim, 0, 0, FrontBack},
+            {{12, 8, 0}, {16, 12, 16}, LidMin, LidDim, 0, 0, FrontBack},
+            {{0, 8, 0}, {16, 12, 4}, LidMin, LidDim, 0, 0, Sides},
+            {{0, 8, 12}, {16, 12, 16}, LidMin, LidDim, 0, 0, Sides},
+            {{0, 12, 0}, {16, 16, 16}, BaseMin, BaseDim, 0, 28, bit(Top)},
+            {{4, 8, 0}, {12, 12, 16}, BaseMin, BaseDim, 0, 28, FrontBack},
+            {{0, 8, 4}, {16, 12, 12}, BaseMin, BaseDim, 0, 28, Sides},
+        }},
+        8,
+        {64, 64},
+    };
+}
+
+constexpr Model ShulkerBox = shulkerModel();
 
 constexpr Model const& modelOf(ModelKind kind) {
     switch (kind) {
@@ -198,6 +218,30 @@ std::optional<Box> cuboidBounds(Shape const& shape, int cuboid) {
         {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)},
         {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}
     };
+}
+
+std::uint8_t visibleFaces(Shape const& shape, int cuboid) {
+    auto const& model = modelOf(shape.kind);
+    if (cuboid < 0 || cuboid >= model.count) return 0;
+    auto const piece = pieceOf(shape, model.cuboids[cuboid]);
+    if (!piece) return 0;
+    // Outward normals of the model faces, in block space before the shape's rotation.
+    constexpr std::array<Vec3f, 6> Normals{
+        {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+    };
+    std::uint8_t faces = 0;
+    for (std::uint8_t f = XMax; f <= Back; ++f) {
+        if (piece->hidden & bit(static_cast<ModelFace>(f))) continue;
+        auto const n    = shape.rotation.apply(Normals[f]);
+        Face       face = Face::Up;
+        if (n.y < -0.5f) face = Face::Down;
+        else if (n.z < -0.5f) face = Face::North;
+        else if (n.z > 0.5f) face = Face::South;
+        else if (n.x < -0.5f) face = Face::West;
+        else if (n.x > 0.5f) face = Face::East;
+        faces = static_cast<std::uint8_t>(faces | 1u << static_cast<unsigned>(face));
+    }
+    return faces;
 }
 
 std::optional<MappedQuad>
