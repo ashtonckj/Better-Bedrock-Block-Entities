@@ -3,6 +3,7 @@
 #include "core/BakeRegistry.h"
 #include "mod/BetterBlockEntities.h"
 #include "render/Emitter.h"
+#include "render/Subject.h"
 
 #include "ll/api/io/Logger.h"
 #include "ll/api/memory/Hook.h"
@@ -20,7 +21,6 @@
 #include "mc/client/renderer/game/LevelRenderer.h"
 #include "mc/client/renderer/game/LevelRendererCamera.h"
 #include "mc/client/renderer/game/LevelRendererPlayer.h"
-#include "mc/client/renderer/texture/TextureUVCoordinateSet.h"
 #include "mc/deps/minecraft_renderer/framebuilder/dragon/RenderMetadata.h"
 #include "mc/deps/minecraft_renderer/renderer/MaterialPtr.h"
 #include "mc/deps/minecraft_renderer/resources/ClientTexture.h"
@@ -28,16 +28,18 @@
 #include "mc/world/level/Level.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/actor/ChestBlockActor.h"
-#include "mc/world/level/block/actor/ShulkerBoxBlockActor.h"
 #include "mc/world/level/block/actor/component/IVanillaRenderBlockActorComponent.h"
-#include "mc/world/level/block/states/BuiltInBlockStates.h"
+#include "mc/world/level/block/actor/component/IVanillaTickBlockActorComponent.h"
 #include "mc/world/level/chunk/LevelChunk.h"
+#include "mc/world/level/chunk/LevelChunkBlockActorStorage.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <format>
 #include <limits>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -52,22 +54,20 @@ namespace {
 core::BakeRegistry gRegistry;
 Config             gConfig;
 
-std::atomic<bool> gBroken{false};      // the game's mesh data did not look as expected
-std::atomic<bool> gPackMissing{false}; // our textures are not in the terrain atlas
+std::atomic<unsigned> gBrokenKinds{0}; // bit n: the mesh data for ModelKind n did not look as expected
 
 // Main thread only, summed up over a second for /bbbe status.
 struct Stats {
     unsigned     frames{}, ticks{};
-    std::size_t  removed{}, drawn{};
+    std::size_t  resting{}, removed{}, drawn{};
     std::int64_t queueNs{}, filterNs{}, drawNs{}, tickNs{};
 };
 Stats           gStats, gLastSecond;
 std::thread::id gMainThread;
 
-int                                              gTicks{};
-bool                                             gReportedGiveUp{};
-std::optional<int>                               gDimension;
-std::unordered_map<std::string, core::AtlasRect> gAtlas; // main thread
+int                gTicks{};
+bool               gReportedGiveUp{};
+std::optional<int> gDimension;
 
 thread_local bool                       tMeshing = false; // this thread builds a chunk mesh
 thread_local std::vector<core::PartPtr> tEmitted;         // what it put into that mesh
@@ -103,174 +103,46 @@ private:
     std::chrono::steady_clock::time_point mStart;
 };
 
-struct Texture {
-    core::ModelKind kind{};
-    std::string     name; // key in our terrain_texture.json
-};
+bool active() { return gConfig.enabled; }
 
-std::optional<Texture> textureOf(std::string_view block, bool large) {
-    using enum core::ModelKind;
-    constexpr std::string_view Prefix = "minecraft:";
-    if (!block.starts_with(Prefix)) return std::nullopt;
-    block.remove_prefix(Prefix.size());
-
-    if (block.ends_with("shulker_box")) {
-        if (!gConfig.shulkerBoxes) return std::nullopt;
-        if (block == "undyed_shulker_box") return Texture{ShulkerBox, "bbbe_shulker_undyed"};
-        auto const suffix = block.find("_shulker_box");
-        if (suffix == std::string_view::npos) return std::nullopt;
-        auto color = block.substr(0, suffix);
-        if (color == "light_gray") color = "silver";
-        return Texture{ShulkerBox, "bbbe_shulker_" + std::string{color}};
-    }
-    if (block == "ender_chest") {
-        if (!gConfig.enderChests) return std::nullopt;
-        return Texture{SingleChest, "bbbe_ender_chest"};
-    }
-    if (!gConfig.chests) return std::nullopt;
-
-    std::string name;
-    if (block == "chest" || block == "trapped_chest") {
-        name = "bbbe_" + std::string{block};
-    } else if (block.ends_with("copper_chest")) {
-        std::string_view stage = "default";
-        for (std::string_view const s : {"exposed", "weathered", "oxidized"})
-            if (block.find(s) != std::string_view::npos) stage = s;
-        name = "bbbe_copper_chest_" + std::string{stage};
-    } else {
-        return std::nullopt;
-    }
-    return large ? Texture{DoubleChest, name + "_double"} : Texture{SingleChest, name};
+bool isBroken(core::ModelKind kind) {
+    return (gBrokenKinds.load(std::memory_order_relaxed) >> static_cast<unsigned>(kind)) & 1u;
 }
 
-std::optional<core::AtlasRect> atlasRect(std::string const& name) {
-    if (auto const it = gAtlas.find(name); it != gAtlas.end()) return it->second;
-    auto const uv = BlockGraphics::getTextureUVCoordinateSet(name, 0, 0);
-    // An unknown name yields the "missing" tile, which would paint every chest magenta.
-    if (uv.sourceFileLocation->mPath->value.find("textures/entity/") == std::string::npos) {
-        if (!gPackMissing.exchange(true))
-            logger().error(
-                "Texture '{}' is not in the terrain atlas (got '{}'). Is resource_packs/ next to the mod's dll?",
-                name,
-                uv.sourceFileLocation->mPath->value
-            );
-        return std::nullopt;
-    }
-    core::AtlasRect const rect{uv._u0, uv._v0, uv._u1, uv._v1, uv.mPBRTextureDataHandle};
-    gAtlas.emplace(name, rect);
-    return rect;
+std::vector<core::PartPtr> workingParts(BlockSource& region, BlockActor& actor, Block const& block) {
+    auto parts = makeParts(region, actor, block);
+    if (!parts.empty() && isBroken(parts.front()->shape.kind)) parts.clear();
+    return parts;
 }
 
-// Shulker boxes need their cut-outs; chests only need any layer the mesher draws with the terrain atlas.
-void ensureRenderLayer(Block const& block, core::ModelKind kind) {
-    using enum BlockRenderLayer;
-    auto* graphics = const_cast<BlockGraphics*>(BlockGraphics::getForBlock(block));
-    if (!graphics) return;
-    BlockRenderLayer const layer = graphics->mRenderLayer;
-    bool const cutout = layer == RenderlayerAlphatest || layer == RenderlayerAlphatestSingleSide;
-    if (cutout || (kind != core::ModelKind::ShulkerBox && layer == RenderlayerOpaque)) return;
-    logger().debug("{}: render layer {} -> alphatest", block.getTypeName(), static_cast<int>(layer));
-    graphics->mRenderLayer = RenderlayerAlphatestSingleSide;
-}
-
-core::PartPtr makePart(Block const& block, core::Pos const& pos, core::Shape const& shape, core::AtlasRect const& atlas) {
-    auto part   = std::make_shared<core::Part>();
-    part->pos   = pos;
-    part->block = &block;
-    part->shape = shape;
-    part->atlas = atlas;
-    return part;
-}
-
-std::vector<core::PartPtr> makeParts(BlockSource& region, ChestBlockActor& actor, Block const& block) {
-    BlockPos const& pos = actor.mPosition.get();
-    // Item icons, held items and moving blocks use actors that are not in the world.
-    if (region.getBlockEntity(pos) != static_cast<BlockActor*>(&actor)) return {};
-
-    bool const large   = actor.mLargeChestPaired != nullptr;
-    auto const texture = textureOf(block.getTypeName(), large);
-    if (!texture) return {};
-    auto const atlas = atlasRect(texture->name);
-    if (!atlas) return {};
-    ensureRenderLayer(block, texture->kind);
-
-    if (texture->kind == core::ModelKind::ShulkerBox) {
-        int const facing = static_cast<ShulkerBoxBlockActor&>(actor).mFacing;
-        if (facing > 5) return {};
-        return {makePart(block, toCore(pos), {texture->kind, 0, core::shulkerRotation(static_cast<core::Face>(facing))}, *atlas)};
-    }
-
-    auto const direction = block.getState<Direction::Type>(BuiltInBlockStates::CardinalDirection());
-    if (!direction || static_cast<int>(*direction) < 0 || static_cast<int>(*direction) > 3) return {};
-    auto const facing   = static_cast<core::Horizontal>(static_cast<int>(*direction));
-    auto const rotation = core::chestRotation(facing);
-    if (!large) return {makePart(block, toCore(pos), {texture->kind, 0, rotation}, *atlas)};
-
-    BlockPos const& otherPos = actor.mLargeChestPairedPosition.get();
-    auto const      half     = core::halfOf(toCore(pos), toCore(otherPos), facing);
-    if (!half) return {};
-    return {
-        makePart(block, toCore(pos), {texture->kind, *half, rotation}, *atlas),
-        makePart(region.getBlock(otherPos), toCore(otherPos), {texture->kind, 1 - *half, rotation}, *atlas)
-    };
-}
-
-bool active() { return gConfig.enabled && !gBroken.load(std::memory_order_relaxed); }
-
-// Chests, ender chests and shulker boxes all derive from ChestBlockActor.
-ChestBlockActor* containerOf(IVanillaRenderBlockActorComponent& component) {
-    auto const renderer = component.getRendererId();
-    if (renderer != BlockActorRendererId::Chest && renderer != BlockActorRendererId::EnderChest
-        && renderer != BlockActorRendererId::ShulkerBox)
-        return nullptr;
-    return &static_cast<ChestBlockActor&>(component.getBlockActor());
-}
-
-bool isAnimating(ChestBlockActor const& actor) {
-    return gConfig.animations && (actor.mIsOpen || actor.mOpenness > 0 || actor.mOldOpenness > 0);
-}
-
-// The leading half draws a double chest; the other one draws nothing.
-bool isTrailingHalf(ChestBlockActor const& actor) { return actor.mLargeChestPaired && !actor.mPairLead; }
-
-bool visit(BlockSource& region, ChestBlockActor& actor, Block const& block) {
-    return gRegistry.visit(
-        {&actor, toCore(actor.mPosition.get()), &block, actor.mLargeChestPaired, isAnimating(actor)},
-        nowMs(),
-        [&] { return makeParts(region, actor, block); }
-    );
+bool visit(BlockSource& region, Subject const& subject, Block const& block) {
+    auto state  = subject.state;
+    state.block = &block;
+    return gRegistry.visit(state, nowMs(), [&] { return workingParts(region, *subject.actor, block); });
 }
 
 // True if the terrain mesh shows the block entity, so its own draw must be skipped.
 bool inMesh(BlockSource& region, IVanillaRenderBlockActorComponent& component, Block const& block) {
     if (!active()) return false;
-    auto* const actor = containerOf(component);
-    if (!actor || isTrailingHalf(*actor)) return false;
-    if (visit(region, *actor, block)) return true;
+    auto const subject = subjectOf(component.getBlockActor());
+    if (!subject || subject->trailing) return false;
+    if (visit(region, *subject, block)) return true;
     if (onMainThread()) ++gStats.drawn;
     return false;
 }
 
-// Takes containers that are at rest in the terrain mesh out of the camera's queues, which spares the game all the
+using RenderComponents = std::vector<gsl::not_null<IVanillaRenderBlockActorComponent*>>;
+
+// Takes block entities that are at rest in the terrain mesh out of the camera's queues, which spares the game all the
 // work it does for each of them before the dispatcher is even called.
 void filterQueues(LevelRendererCamera& camera) {
     if (!active()) return;
     static int  depth = 0;
     Timer const timer(gStats.filterNs, depth);
     auto const  describe = [](auto const& component) -> std::optional<core::ActorState> {
-        auto const* const actor = containerOf(*component);
-        if (!actor) return std::nullopt;
-        bool const animating = isAnimating(*actor);
-        // The record of a double chest belongs to its leading half.
-        if (isTrailingHalf(*actor))
-            return core::ActorState{
-                actor->mLargeChestPaired,
-                toCore(actor->mLargeChestPairedPosition.get()),
-                nullptr,
-                actor,
-                animating
-            };
-        return core::ActorState{actor, toCore(actor->mPosition.get()), nullptr, actor->mLargeChestPaired, animating};
+        auto const subject = subjectOf(component->getBlockActor());
+        if (!subject) return std::nullopt;
+        return subject->state;
     };
     auto const now = nowMs();
     for (auto* queue :
@@ -278,6 +150,152 @@ void filterQueues(LevelRendererCamera& camera) {
           &camera.mRenderComponentRenderAlphaQueue.get(),
           &camera.mRenderComponentShadowQueue.get()})
         gStats.removed += gRegistry.removeBaked(*queue, now, describe);
+}
+
+// ---- resting chunks ----
+//
+// To fill those queues the game walks the block entity list of every chunk in view. The lists are kept sorted here with
+// everything at rest at the end, and that end is cut off while the game looks at them. Sorting is only needed again when
+// something changed: a mesh on screen, the list itself, or a lid that started to move.
+
+struct Column {
+    LevelChunk const* chunk{};
+    void const*       data{};
+    std::size_t       size{};
+    std::size_t       awake{};
+    bool              dirty{true};
+};
+
+struct ColumnPos {
+    int x{}, z{};
+
+    bool operator==(ColumnPos const&) const = default;
+};
+
+struct ColumnHash {
+    std::size_t operator()(ColumnPos const& p) const noexcept { return core::PosHash{}({p.x, 0, p.z}); }
+};
+
+std::unordered_map<ColumnPos, Column, ColumnHash> gColumns; // main thread
+std::size_t                                       gNextCheck{};
+
+void touchColumn(core::Pos const& block) {
+    auto const it = gColumns.find({block.x >> 4, block.z >> 4});
+    if (it != gColumns.end()) it->second.dirty = true;
+}
+
+// While this exists, the block entity lists end before the entries at rest.
+class RestingCut {
+public:
+    explicit RestingCut(BlockSource& region) {
+        if (!active()) return;
+        static int  depth = 0;
+        Timer const timer(gStats.filterNs, depth);
+        for (auto it = gColumns.begin(); it != gColumns.end();) {
+            auto& [pos, column] = *it;
+            auto* const chunk   = region.getChunk(pos.x, pos.z);
+            if (!chunk) {
+                it = gColumns.erase(it);
+                continue;
+            }
+            auto& list = chunk->mBlockEntities->mVanillaRenderBlockActorComponents.get();
+            if (column.chunk != chunk || column.data != list.data() || column.size != list.size()) {
+                column.dirty = true;
+                // The other half of a double chest that was broken may be next door.
+                for (auto const& [dx, dz] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+                    touchColumn({(pos.x + dx) * 16, 0, (pos.z + dz) * 16});
+            }
+            ++it;
+            if (column.dirty) column = {chunk, list.data(), list.size(), sortByRest(list), false};
+            if (column.awake < column.size) cut(list, column.awake);
+        }
+    }
+
+    ~RestingCut() {
+        for (auto const& [bounds, first, end] : mCuts)
+            if (bounds->first == first) bounds->last = end;
+    }
+
+    RestingCut(RestingCut const&)            = delete;
+    RestingCut& operator=(RestingCut const&) = delete;
+
+private:
+    using Entry = RenderComponents::value_type;
+
+    // The three pointers a std::vector consists of in the game's standard library.
+    struct Bounds {
+        Entry* first;
+        Entry* last;
+        Entry* capacity;
+    };
+    static_assert(sizeof(RenderComponents) == sizeof(Bounds) && sizeof(Entry) == sizeof(void*));
+
+    static std::size_t sortByRest(RenderComponents& list) {
+        return gRegistry.partitionResting(list, [](Entry const& component) -> std::optional<core::ActorState> {
+            auto const subject = subjectOf(component->getBlockActor());
+            if (!subject || !subject->signalsChange) return std::nullopt;
+            return subject->state;
+        });
+    }
+
+    void cut(RenderComponents& list, std::size_t awake) {
+        auto* const bounds = reinterpret_cast<Bounds*>(&list);
+        mCuts.push_back({bounds, bounds->first, bounds->last});
+        gStats.resting += list.size() - awake;
+        bounds->last    = bounds->first + awake;
+    }
+
+    struct Cut {
+        Bounds* bounds;
+        Entry*  first;
+        Entry*  end;
+    };
+
+    std::vector<Cut> mCuts;
+};
+
+// ---- new block entities ----
+
+std::mutex             gNewMutex;
+std::vector<core::Pos> gNew;                             // from any thread
+std::vector<std::pair<core::Pos, std::int64_t>> gNewLater; // main thread: not in the world yet at first sight
+
+// Prepares block entities the game has just created, so that its own first mesh of the place contains them.
+void announceNew(BlockSource& region) {
+    if (!active()) return;
+    auto const announce = [&](core::Pos const& at) {
+        BlockPos const pos{at.x, at.y, at.z};
+        auto* const    actor = region.getBlockEntity(pos);
+        if (!actor) return false;
+        touchColumn(at);
+        auto const subject = subjectOf(*actor);
+        if (!subject || subject->trailing) return true;
+        auto const& block = region.getBlock(pos);
+        auto        state = subject->state;
+        state.block       = &block;
+        gRegistry.announce(state, nowMs(), [&] { return workingParts(region, *actor, block); });
+        return true;
+    };
+
+    auto const now      = nowMs();
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
+    while (!gNewLater.empty() && gNewLater.front().second <= now && std::chrono::steady_clock::now() < deadline) {
+        // In order of time; a handful at most, so there is no need for a queue.
+        announce(gNewLater.front().first);
+        gNewLater.erase(gNewLater.begin());
+    }
+    static std::vector<core::Pos> batch;
+    while (std::chrono::steady_clock::now() < deadline) {
+        {
+            std::lock_guard const guard(gNewMutex);
+            if (gNew.empty()) return;
+            auto const count = std::min<std::size_t>(gNew.size(), 256);
+            batch.assign(gNew.end() - static_cast<std::ptrdiff_t>(count), gNew.end());
+            gNew.resize(gNew.size() - count);
+        }
+        for (auto const& pos : batch)
+            if (!announce(pos) && gNewLater.size() < 4096) gNewLater.emplace_back(pos, now + 1000);
+    }
 }
 
 void requestRebuilds(std::size_t limit) {
@@ -389,6 +407,60 @@ LL_TYPE_INSTANCE_HOOK(
 
 int gQueueDepth = 0, gDrawDepth = 0, gTickDepth = 0;
 
+LocalPlayer* localPlayer() {
+    auto client = ll::service::getClientInstance();
+    return client ? client->getLocalPlayer() : nullptr;
+}
+
+template <class Origin>
+void queueEntities(LevelRendererCamera& camera, Origin&& origin) {
+    {
+        auto* const               player = gQueueDepth == 0 && onMainThread() ? localPlayer() : nullptr;
+        std::optional<RestingCut> cut;
+        if (player) cut.emplace(player->getDimensionBlockSource());
+        Timer const timer(gStats.queueNs, gQueueDepth);
+        origin();
+    }
+    filterQueues(camera);
+}
+
+// The start of a frame, before the game decides which chunks to rebuild.
+LL_TYPE_INSTANCE_HOOK(
+    PreRenderHook,
+    ll::memory::HookPriority::Normal,
+    LevelRenderer,
+    &LevelRenderer::preRenderUpdate,
+    void,
+    ScreenContext&                        screen,
+    LevelRenderPreRenderUpdateParameters& parameters
+) {
+    if (auto* const player = onMainThread() ? localPlayer() : nullptr) announceNew(player->getDimensionBlockSource());
+    origin(screen, parameters);
+}
+
+using EmplaceResult = std::invoke_result_t<
+    decltype(&LevelChunkBlockActorStorage::emplace),
+    LevelChunkBlockActorStorage&,
+    ChunkBlockPos,
+    std::shared_ptr<BlockActor>>;
+
+// Every block entity that comes into being, on the server as well as on the client.
+LL_TYPE_INSTANCE_HOOK(
+    NewBlockActorHook,
+    ll::memory::HookPriority::Normal,
+    LevelChunkBlockActorStorage,
+    &LevelChunkBlockActorStorage::emplace,
+    EmplaceResult,
+    ChunkBlockPos               pos,
+    std::shared_ptr<BlockActor> actor
+) {
+    if (actor && canBeSubject(*actor)) {
+        std::lock_guard const guard(gNewMutex);
+        if (gNew.size() < 200000) gNew.push_back(toCore(actor->mPosition.get()));
+    }
+    return origin(pos, std::move(actor));
+}
+
 LL_TYPE_INSTANCE_HOOK(
     QueueCameraHook,
     ll::memory::HookPriority::Normal,
@@ -397,11 +469,7 @@ LL_TYPE_INSTANCE_HOOK(
     void,
     LevelRenderPreRenderUpdateParameters const& parameters
 ) {
-    {
-        Timer const timer(gStats.queueNs, gQueueDepth);
-        origin(parameters);
-    }
-    filterQueues(*this);
+    queueEntities(*this, [&] { origin(parameters); });
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -412,11 +480,7 @@ LL_TYPE_INSTANCE_HOOK(
     void,
     LevelRenderPreRenderUpdateParameters const& parameters
 ) {
-    {
-        Timer const timer(gStats.queueNs, gQueueDepth);
-        origin(parameters);
-    }
-    filterQueues(*this);
+    queueEntities(*this, [&] { origin(parameters); });
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -456,11 +520,12 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     origin(screen, frame);
     ++gStats.frames;
+    gRegistry.nextFrame();
     // Containers that open or close should not have to wait for the next tick.
     requestRebuilds(0);
 }
 
-// Only measured: a world ticks its block entities whether they are drawn or not.
+// Only measured, see ChestTickHook for what is done about it.
 LL_TYPE_INSTANCE_HOOK(
     TickBlockActorsHook,
     ll::memory::HookPriority::Normal,
@@ -471,6 +536,54 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     if (!onMainThread()) return origin(region);
     Timer const timer(gStats.tickNs, gTickDepth);
+    origin(region);
+}
+
+// tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does is
+// settled by asking the world which chest is at the place either reading gives.
+ChestBlockActor* tickedChest(void* self, BlockSource& region) {
+    enum class Meaning { Unknown, Base, Whole };
+    static Meaning meaning = Meaning::Unknown; // main thread
+
+    auto* const fromBase = static_cast<ChestBlockActor*>(static_cast<IVanillaTickBlockActorComponent*>(self));
+    auto* const whole    = static_cast<ChestBlockActor*>(self);
+    if (meaning == Meaning::Unknown) {
+        auto const isChest = [&](ChestBlockActor* chest) {
+            return region.getBlockEntity(chest->mPosition.get()) == static_cast<BlockActor*>(chest);
+        };
+        if (isChest(fromBase)) meaning = Meaning::Base;
+        else if (isChest(whole)) meaning = Meaning::Whole;
+        else return nullptr;
+    }
+    return meaning == Meaning::Base ? fromBase : whole;
+}
+
+// A client chest only moves its lid in here, for which a shut one has no use. It still gets a turn every 16 ticks in
+// case there is more to it, and all of its first ones, which is when it finds its other half.
+LL_TYPE_INSTANCE_HOOK(
+    ChestTickHook,
+    ll::memory::HookPriority::Normal,
+    ChestBlockActor,
+    &ChestBlockActor::$tick,
+    void,
+    BlockSource& region
+) {
+    if (!onMainThread() || !active()) return origin(region);
+    auto* const chest = tickedChest(this, region);
+    if (!chest) return origin(region);
+    if (isLidMoving(*chest)) {
+        // The only news of a lid that starts to move while the chest is among those at rest.
+        if (auto const subject = subjectOf(*chest)) {
+            auto state      = subject->state;
+            state.animating = false;
+            if (gRegistry.rests(state)) touchColumn(state.pos);
+        }
+        return origin(region);
+    }
+    BlockPos const& pos = chest->mPosition.get();
+    if (gConfig.skipIdleTicks && chest->mTickCount >= 20 && !chest->mDeferredPairLoad && !chest->mPairingChanged
+        && ((gTicks + pos.x + pos.y * 5 + pos.z * 3) & 15) != 0)
+        return;
     origin(region);
 }
 
@@ -487,10 +600,12 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     origin(other, region, isLead);
     if (!onMainThread() || !active() || !region.getLevel().isClientSide()) return;
-    if (!mLargeChestPaired || isTrailingHalf(*this)) return;
     BlockPos const& pos = mPosition.get();
+    touchColumn(toCore(pos));
+    auto const subject = subjectOf(*this);
+    if (!mLargeChestPaired || !subject || subject->trailing) return;
     if (region.getBlockEntity(pos) != static_cast<BlockActor*>(this)) return;
-    visit(region, *this, region.getBlock(pos));
+    visit(region, *subject, region.getBlock(pos));
 }
 
 // A camera switches to the newest mesh of a sub-chunk.
@@ -504,7 +619,10 @@ LL_TYPE_INSTANCE_HOOK(
     auto const* const before = mCurrentRenderChunkGeometry.get();
     origin();
     auto const* const after = mCurrentRenderChunkGeometry.get();
-    if (after && after != before) gRegistry.shown(core::subChunkOf(toCore(after->mPosition.get())), after);
+    if (!after || after == before) return;
+    auto const pos = toCore(after->mPosition.get());
+    if (gRegistry.shown(core::subChunkOf(pos), after) && onMainThread())
+        gColumns[{pos.x >> 4, pos.z >> 4}].dirty = true;
 }
 
 // ---- mesher threads: building chunk meshes ----
@@ -543,12 +661,13 @@ LL_TYPE_INSTANCE_HOOK(
     if (!tMeshing || !gRegistry.mayContain(&block)) return origin(tessellator, block, pos, useCalcWithCache);
     auto const part = gRegistry.find(toCore(pos), &block);
     if (!part) return origin(tessellator, block, pos, useCalcWithCache);
-    if (!part->wanted.load() || gBroken.load(std::memory_order_relaxed)) {
+    if (!part->wanted.load() || isBroken(part->shape.kind)) {
         part->bakedAt.store(0);
         return origin(tessellator, block, pos, useCalcWithCache);
     }
+    if (part->keepsTerrain) origin(tessellator, block, pos, useCalcWithCache);
     if (!emitPart(*this, tessellator, block, pos, *part)) {
-        gBroken.store(true);
+        gBrokenKinds.fetch_or(1u << static_cast<unsigned>(part->shape.kind));
         return true;
     }
     std::int64_t notBaked = 0;
@@ -560,8 +679,7 @@ LL_TYPE_INSTANCE_HOOK(
 // ---- the terrain atlas was rebuilt: every texture may have moved ----
 
 void onAtlasChanged() {
-    gAtlas.clear();
-    gPackMissing.store(false);
+    forgetTextures();
     gRegistry.releaseAll();
 }
 
@@ -609,6 +727,9 @@ using AllHooks = HookSet<
     InitBlocksHook,
     PromoteMeshHook,
     PairChestsHook,
+    NewBlockActorHook,
+    PreRenderHook,
+    ChestTickHook,
     FrameHook,
     TickBlockActorsHook,
     DrawCameraHook,
@@ -631,16 +752,18 @@ void uninstall() {
 
 void configure(Config const& config) {
     gConfig = config;
+    configureSubjects(config);
     gRegistry.releaseAll();
+    for (auto& [pos, column] : gColumns) column.dirty = true;
 }
 
 void tick() {
     gMainThread = std::this_thread::get_id();
 
-    static bool reportedBroken = false;
-    if (gBroken.load() && !reportedBroken) {
-        reportedBroken = true;
-        logger().error("Unexpected chunk mesh data; baking is off for this session and vanilla rendering is used");
+    static unsigned reportedKinds = 0;
+    if (auto const broken = gBrokenKinds.load(); broken != reportedKinds) {
+        reportedKinds = broken;
+        logger().error("Unexpected chunk mesh data for block model types {:#b}; those stay vanilla", broken);
         gRegistry.releaseAll();
     }
 
@@ -651,12 +774,15 @@ void tick() {
     if (gDimension != dimension) {
         gDimension = dimension;
         gRegistry.clear();
+        gColumns.clear();
     }
 
     requestRebuilds(static_cast<std::size_t>(gConfig.rebuildsPerTick));
 
     ++gStats.ticks;
     if (++gTicks % 20 == 0) gLastSecond = std::exchange(gStats, {});
+    // Changes that went unnoticed must not last, so the lists are sorted again one after the other.
+    if (!gColumns.empty()) std::next(gColumns.begin(), static_cast<std::ptrdiff_t>(++gNextCheck % gColumns.size()))->second.dirty = true;
     if (gTicks % 200 == 0) {
         gRegistry.sweep(nowMs());
         if (!gReportedGiveUp && gRegistry.counts().givenUp > 0) {
@@ -668,6 +794,12 @@ void tick() {
 
 void reset() {
     gRegistry.clear();
+    gColumns.clear();
+    gNewLater.clear();
+    {
+        std::lock_guard const guard(gNewMutex);
+        gNew.clear();
+    }
     gDimension.reset();
 }
 
@@ -675,14 +807,14 @@ std::string statusText() {
     auto const        counts = gRegistry.counts();
     std::string_view state  = "on";
     if (!gConfig.enabled) state = "off";
-    else if (gBroken.load()) state = "stopped, unexpected mesh data (see log)";
-    else if (gPackMissing.load()) state = "stopped, resource pack not loaded (see log)";
+    else if (gBrokenKinds.load() != 0) state = "on, but some block types failed (see log)";
+    else if (isPackMissing()) state = "stopped, resource pack not loaded (see log)";
     auto const frames   = std::max(gLastSecond.frames, 1u);
     auto const perFrame = [&](std::int64_t ns) { return static_cast<double>(ns) / 1e6 / frames; };
     return std::format(
         "Better Bedrock Block Entities: {}\n"
         "Seen: {}, baked: {}, not supported: {}, gave up: {}, rebuilds waiting: {}\n"
-        "Per frame: {} left out, {} drawn the vanilla way\n"
+        "Per frame: {} at rest, {} left out, {} drawn the vanilla way\n"
         "Milliseconds per frame: collecting {:.2f}, filtering {:.2f}, drawing {:.2f}, ticking {:.2f}",
         state,
         counts.tracked,
@@ -690,6 +822,7 @@ std::string statusText() {
         counts.unsupported,
         counts.givenUp,
         counts.pendingRebuilds,
+        gLastSecond.resting / frames,
         gLastSecond.removed / frames,
         gLastSecond.drawn / frames,
         perFrame(gLastSecond.queueNs),

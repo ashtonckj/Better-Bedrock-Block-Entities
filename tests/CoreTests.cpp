@@ -101,9 +101,17 @@ void testQuads() {
         shapes.push_back({ModelKind::DoubleChest, 1, r});
     }
     for (int f = 0; f < 6; ++f) shapes.push_back({ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))});
+    for (int f = 0; f < 4; ++f) {
+        shapes.push_back({ModelKind::Bed, 0, bedRotation(static_cast<Horizontal>(f))});
+        shapes.push_back({ModelKind::Bed, 1, bedRotation(static_cast<Horizontal>(f))});
+        shapes.push_back(wallHead(static_cast<Horizontal>(f)));
+    }
+    shapes.push_back({ModelKind::Bell, 0, bellRotation()});
+    shapes.push_back(floorHead(22.5f));
     for (auto const& shape : shapes) {
         for (int c = 0; c < cuboidCount(shape.kind); ++c) {
             auto const bounds = cuboidBounds(shape, c);
+            if (shape.kind == ModelKind::Bed && !bounds) continue; // the legs of the other half
             CHECK(bounds.has_value());
             int visible = 0;
             for (auto const& face : facesOf(*bounds)) {
@@ -114,7 +122,7 @@ void testQuads() {
                 for (auto const& uv : quad->uv) CHECK(uv.u >= 0 && uv.u <= 1 && uv.v >= 0 && uv.v <= 1);
                 // Same corners in another order and slightly off must give the same texture coordinates.
                 std::array<Vec3f, 4> moved{face[2], face[3], face[0], face[1]};
-                for (auto& p : moved) p.y += 0.004f;
+                for (auto& p : moved) p.y += 0.004f; // off the exact corners, as in far away places
                 auto const again = mapQuad(shape, c, moved, 0.01f);
                 CHECK(again && near(again->uv[0].u, quad->uv[2].u) && near(again->uv[0].v, quad->uv[2].v));
                 CHECK(!mapQuad(shape, c, moved, 1e-3f));
@@ -136,6 +144,48 @@ void testQuads() {
     auto const front = mapQuad(south, 0, faces[3], 1e-3f);
     CHECK(near(front->uv[0].u * 64, 14) && near(front->uv[0].v * 64, 43));
     CHECK(near(front->uv[2].u * 64, 28) && near(front->uv[2].v * 64, 34));
+}
+
+void testBedsBellsAndHeads() {
+    auto const bounds = [](Shape const& shape, int c) { return *cuboidBounds(shape, c); };
+    for (int f = 0; f < 4; ++f) {
+        auto const direction = static_cast<Horizontal>(f);
+        Shape const head{ModelKind::Bed, 0, bedRotation(direction)}, foot{ModelKind::Bed, 1, bedRotation(direction)};
+        for (auto const& half : {head, foot}) {
+            CHECK(near(bounds(half, 0).min.y, 3.0f / 16) && near(bounds(half, 0).max.y, 9.0f / 16));
+            CHECK(near(bounds(half, 0).min.x, 0) && near(bounds(half, 0).max.z, 1));
+            CHECK(visibleFaces(half, 0) != 0x3F); // the halves touch
+        }
+        // Two legs each, below the mattress and at the outer end.
+        int headLegs = 0, footLegs = 0;
+        for (int c = 1; c < 5; ++c) {
+            if (auto const leg = cuboidBounds(head, c)) {
+                ++headLegs;
+                CHECK(near(leg->min.y, 0) && near(leg->max.y, 3.0f / 16));
+                Vec3f const middle{(leg->min.x + leg->max.x) / 2 - 0.5f, 0, (leg->min.z + leg->max.z) / 2 - 0.5f};
+                auto const  ahead = secondHalfOffset(static_cast<Horizontal>((f + 1) % 4)); // = the direction itself
+                CHECK(middle.x * static_cast<float>(ahead.x) + middle.z * static_cast<float>(ahead.z) > 0.3f);
+            }
+            footLegs += cuboidBounds(foot, c).has_value();
+        }
+        CHECK(headLegs == 2 && footLegs == 2);
+
+        // The face of a head on a wall looks away from the wall, which is behind it.
+        auto const  shape = wallHead(direction);
+        auto const  box   = bounds(shape, 0);
+        Vec3f const centre{(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, (box.min.z + box.max.z) / 2};
+        auto const  c     = turned(shape, centre);
+        auto const  front = turnedDirection(shape, {0, 0, -1});
+        auto const  south = chestRotation(direction).apply({0, 0, 1});
+        CHECK(near(front.x, south.x) && near(front.z, south.z));
+        CHECK(near(c.x, 0.5f - 0.24f * south.x) && near(c.y, 0.5f) && near(c.z, 0.5f - 0.24f * south.z));
+    }
+    auto const floor = bounds(floorHead(0), 0);
+    CHECK(near(floor.min.y, 0) && near(floor.max.y, 0.5f) && near(floor.min.x, 0.25f));
+    auto const east = turnedDirection(floorHead(90), {0, 0, -1}); // placed by a player looking west
+    CHECK(near(east.x, 1) && near(east.z, 0));
+    CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 0).max.y, 13.0f / 16));
+    CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 1).min.y, 4.0f / 16));
 }
 
 // The visible faces of a closed shulker box must tile its six sides exactly: any overlap is z-fighting.
@@ -331,6 +381,75 @@ void testQueueFilter() {
     CHECK(world.registry.counts().tracked == 1);
 }
 
+// Containers that the game announces are in its own first mesh, so they are never drawn one by one.
+void testAnnounced() {
+    World     world;
+    int       actor{};
+    Pos const pos{5, 5, 5};
+    auto const announce = [&](std::int64_t now) {
+        world.registry.announce({&actor, pos, &world.block, nullptr, false}, now, [&] {
+            ++world.made;
+            return std::vector<PartPtr>{world.part(pos)};
+        });
+    };
+    announce(10000);
+    announce(10001);
+    CHECK(world.made == 1);
+    CHECK(world.registry.takeRebuilds(8).empty()); // the game rebuilds by itself
+    auto const* mesh = world.build(subChunkOf(pos), {pos}, 10050);
+    CHECK(world.registry.shown(subChunkOf(pos), mesh));
+    CHECK(world.visit(actor, pos, false, 10100));
+    CHECK(world.registry.takeRebuilds(8).empty());
+
+    World late; // the mesh was already under way and does not contain it
+    int   other{};
+    late.registry.announce({&other, pos, &late.block, nullptr, false}, 10000, [&] {
+        return std::vector<PartPtr>{late.part(pos)};
+    });
+    CHECK(!late.visit(other, pos, false, 10100));
+    CHECK(late.registry.takeRebuilds(8).empty());
+    CHECK(!late.visit(other, pos, false, 10000 + late.registry.settings.graceMs));
+    CHECK(late.registry.takeRebuilds(8).size() == 1);
+}
+
+void testCrowd() {
+    World            world;
+    std::vector<int> actors(2000);
+    auto const       draw = [&](int count, std::int64_t now) {
+        int drawn = 0;
+        for (int i = 0; i < count; ++i) drawn += !world.visit(actors[i], {i, 0, 0}, false, now);
+        world.registry.nextFrame();
+        return drawn;
+    };
+    CHECK(draw(2000, 0) == 2000); // nobody knows yet that there are so many
+    CHECK(draw(2000, 100) == 0);
+    CHECK(draw(2000, 200) == 0); // steady, no flicker between the two
+    CHECK(draw(2000, world.registry.settings.crowdMs) == 2000);
+    World few;
+    for (std::int64_t t = 0; t < 1000; t += 100) {
+        CHECK(!few.visit(actors[0], {0, 0, 0}, false, t));
+        few.registry.nextFrame();
+    }
+}
+
+void testPartition() {
+    World              world;
+    std::array<int, 5> actors{};
+    auto const         posOf = [](int i) { return Pos{i, 0, 0}; };
+    for (int i = 0; i < 5; ++i) world.visit(actors[i], posOf(i), false, 0);
+    world.registry.shown({0, 0, 0}, world.build({0, 0, 0}, {posOf(0), posOf(2), posOf(3)}, 1));
+    std::vector<int> list{0, 1, 2, 3, 4, 9};
+    auto const       active = world.registry.partitionResting(list, [&](int i) -> std::optional<ActorState> {
+        if (i == 9) return std::nullopt;
+        return ActorState{&actors[i], posOf(i), nullptr, nullptr, i == 2};
+    });
+    std::sort(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(active));
+    CHECK(active == 4 && (std::vector<int>(list.begin(), list.begin() + 4) == std::vector<int>{1, 2, 4, 9}));
+    // At rest on screen counts as in use, however long nobody asks for it.
+    world.registry.sweep(world.registry.settings.forgetMs + 1);
+    CHECK(world.registry.counts().tracked == 3);
+}
+
 void testGivesUpAndLimits() {
     World world;
     int   actor{};
@@ -445,19 +564,22 @@ void bench() {
 void dump() {
     auto const print = [](char const* name, Shape const& shape, Pos offset) {
         for (int c = 0; c < cuboidCount(shape.kind); ++c)
-            for (auto const& face : facesOf(*cuboidBounds(shape, c))) {
+            for (auto const& face : facesOf(cuboidBounds(shape, c).value_or(Box{}))) {
+                if (!cuboidBounds(shape, c)) continue;
                 auto const quad = mapQuad(shape, c, face, 1e-3f);
                 if (!quad || !quad->visible) continue;
                 std::printf("%s", name);
-                for (int i = 0; i < 4; ++i)
+                for (int i = 0; i < 4; ++i) {
+                    auto const p = turned(shape, face[i]);
                     std::printf(
                         " %g %g %g %g %g",
-                        face[i].x + offset.x,
-                        face[i].y + offset.y,
-                        face[i].z + offset.z,
+                        p.x + offset.x,
+                        p.y + offset.y,
+                        p.z + offset.z,
                         quad->uv[i].u,
                         quad->uv[i].v
                     );
+                }
                 std::printf("\n");
             }
     };
@@ -469,6 +591,16 @@ void dump() {
         print(("double" + name).c_str(), {ModelKind::DoubleChest, 0, r}, {});
         print(("double" + name).c_str(), {ModelKind::DoubleChest, 1, r}, secondHalfOffset(facing));
     }
+    for (int f = 0; f < 4; ++f) {
+        auto const direction = static_cast<Horizontal>(f);
+        auto const r         = bedRotation(direction);
+        auto const ahead     = secondHalfOffset(static_cast<Horizontal>((f + 1) % 4));
+        print(("bed" + std::to_string(f)).c_str(), {ModelKind::Bed, 0, r}, ahead);
+        print(("bed" + std::to_string(f)).c_str(), {ModelKind::Bed, 1, r}, {});
+        print(("wall" + std::to_string(f)).c_str(), wallHead(direction), {});
+        print(("head" + std::to_string(f)).c_str(), floorHead(static_cast<float>(f) * 22.5f), {});
+    }
+    print("bell0", {ModelKind::Bell, 0, bellRotation()}, {});
     for (int f = 0; f < 6; ++f)
         print(("shulker" + std::to_string(f)).c_str(), {ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))}, {});
 }
@@ -488,12 +620,16 @@ int main(int argc, char** argv) {
     testRotationsAreProper();
     testPairing();
     testQuads();
+    testBedsBellsAndHeads();
     testShulkerHasNoOverlap();
     testLifecycle();
     testSingleBecomesDouble();
     testScreenReports();
     testQueueFilter();
     testReconsiders();
+    testAnnounced();
+    testCrowd();
+    testPartition();
     testGivesUpAndLimits();
     testThreads();
     std::printf("%d checks, %d failed\n", gChecks, gFailures);

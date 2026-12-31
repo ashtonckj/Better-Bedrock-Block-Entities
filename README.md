@@ -19,7 +19,10 @@ is shared with that mod.
 | Copper chests, all oxidation stages, waxed or not | Yes                |
 | Ender chest                                       | Yes                |
 | Shulker boxes, all colors and directions          | Yes                |
-| Signs, beds, banners, bells, pots, heads, ...     | Not yet, vanilla   |
+| Beds, all colors                                  | Yes                |
+| Bells                                             | Yes                |
+| Skeleton, wither skeleton, zombie, creeper heads  | Yes                |
+| Signs, banners, pots, other heads, ...            | Not yet, vanilla   |
 
 ## Requirements
 
@@ -58,12 +61,17 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `chests`          | `true`  | Normal, trapped and copper chests                                                     |
 | `enderChests`     | `true`  | Ender chests                                                                          |
 | `shulkerBoxes`    | `true`  | Shulker boxes                                                                         |
+| `beds`            | `true`  | Beds                                                                                  |
+| `bells`           | `true`  | Bells                                                                                 |
+| `heads`           | `true`  | Skeleton, wither skeleton, zombie and creeper heads                                   |
 | `animations`      | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
+| `skipIdleTicks`   | `true`  | Skips most client-side updates of shut chests, where all they do is move the lid      |
 | `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
 
 ## Known limits
 
-- Containers are baked the first time you look at them, so a big storage room takes a moment to settle.
+- After placing thousands of containers at once, for example with `/fill`, they appear when the terrain around them is
+  meshed, which can take a few seconds.
 - A lid starts to move, and a second chest joins the first, once the terrain around it is rebuilt. The more containers
   share a 16x16x16 area, the longer that takes.
 - Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
@@ -100,6 +108,7 @@ xmake run core-tests
 - `src/core/Model` holds the chest and shulker box models and maps their faces to the vanilla textures.
 - `src/core/BakeRegistry` decides what is baked. The two renderers swap when the game puts the new mesh on screen, so a
   container is never drawn twice, and if anything fails the vanilla renderer simply keeps drawing it.
+- `src/render/Subject` knows the block types: their textures, their models and when they move.
 - `src/render/Renderer` hooks the chunk mesher, the block entity dispatcher and the camera's block entity queues, from
   which it removes containers at rest.
 - `src/render/Emitter` lets the game tessellate a box and replaces its texture coordinates.
