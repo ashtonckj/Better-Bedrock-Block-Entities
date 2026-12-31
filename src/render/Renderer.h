@@ -11,7 +11,7 @@ void               uninstall();
 
 void configure(Config const& config);
 
-// Once per client tick: asks the game for the pending sub-chunk rebuilds.
+// Once per client tick.
 void tick();
 
 // The world is gone.

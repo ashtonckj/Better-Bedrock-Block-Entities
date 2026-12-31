@@ -11,3 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Closed chests, trapped chests, copper chests, ender chests and shulker boxes are drawn as part of the terrain mesh
 - `/bbbe on`, `/bbbe off` and `/bbbe status`
+- `/bbbe status` shows the time spent on block entities per frame
+
+### Changed
+
+- Containers at rest are taken out of the camera and shadow queues, so they cost next to nothing per frame
+
+### Fixed
+
+- Z-fighting on the sides of shulker boxes
+- Brief z-fighting when a container is placed, opened or closed
+- Two latches for a moment when a single chest becomes a double chest

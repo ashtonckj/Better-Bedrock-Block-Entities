@@ -2,6 +2,7 @@
 
 #include "core/Model.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -9,12 +10,14 @@
 #include <optional>
 #include <shared_mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Decides which block entities are part of the terrain mesh and which are still drawn the vanilla way.
 //
-// The main thread owns the records; chunk mesher threads only look up parts by position. A block entity is hidden only
-// after the mesher reported it as baked, so whatever goes wrong the vanilla renderer keeps drawing it.
+// The main thread owns the records; chunk mesher threads look up parts by position and report what they put in a mesh.
+// A mesh is built some frames before it is drawn, so the switch between the two renderers happens when the game puts
+// that mesh on screen. Until then the block entity keeps the look it has.
 
 namespace bbbe::core {
 
@@ -27,21 +30,24 @@ struct PosHash {
     }
 };
 
+[[nodiscard]] inline Pos subChunkOf(Pos const& block) { return {block.x >> 4, block.y >> 4, block.z >> 4}; }
+
 // Where a texture landed in the terrain atlas.
 struct AtlasRect {
     float         u0{}, v0{}, u1{}, v1{};
     std::uint16_t pbrHandle{};
 };
 
-// One block's share of a baked model. Immutable once published, except for the two atomics.
+// One block's share of a baked model. Immutable once published, except for the atomics.
 struct Part {
     Pos         pos;
     void const* block{}; // the block permutation this was made for
     Shape       shape;
     AtlasRect   atlas;
 
-    std::atomic<bool>         wanted{true};
-    std::atomic<std::int64_t> bakedAt{0}; // ms, 0 while it is not in the mesh
+    std::atomic<bool>          wanted{true};
+    std::atomic<std::int64_t>  bakedAt{0};  // ms, 0 while the latest build does not contain it
+    std::atomic<std::uint64_t> onScreen{0}; // the build being drawn that contains it, 0 for none
 };
 
 using PartPtr = std::shared_ptr<Part>;
@@ -60,8 +66,10 @@ struct RebuildRequest {
 };
 
 struct Settings {
-    std::int64_t handoffMs{250}; // both are drawn for this long, which covers the mesh upload
+    std::int64_t holdMs{750};      // longest wait for a mesh update before drawing over the outdated one
+    std::int64_t fallbackMs{3000}; // used instead of the on-screen reports if the game never sends any
     std::int64_t retryMs{3000};
+    std::int64_t reconsiderMs{5000};
     int          maxAttempts{5};
     std::int64_t forgetMs{300000};
 };
@@ -77,21 +85,49 @@ public:
     // ---- main thread ----
 
     // Builds the parts for an actor seen for the first time or changed; an empty result means it cannot be baked.
-    // Returns true if the vanilla draw can be skipped.
+    // Returns true if the vanilla draw must be skipped.
     template <class MakeParts>
     bool visit(ActorState const& state, std::int64_t now, MakeParts&& makeParts) {
         std::lock_guard const guard(mRecordMutex);
         auto                  it = mRecords.find(state.actor);
-        if (it == mRecords.end() || !it->second.matches(state)) {
+        if (it == mRecords.end() || !it->second.matches(state)
+            || (it->second.parts.empty() && now - it->second.createdAt >= settings.reconsiderMs)) {
             if (it != mRecords.end()) retire(it->second);
-            Record record{state.pos, state.block, state.paired, makeParts()};
-            it = mRecords.insert_or_assign(state.actor, std::move(record)).first;
+            Record record;
+            record.pos       = state.pos;
+            record.block     = state.block;
+            record.paired    = state.paired;
+            record.parts     = makeParts();
+            record.createdAt = now;
+            it               = mRecords.insert_or_assign(state.actor, std::move(record)).first;
             for (auto const& part : it->second.parts) publish(part);
         }
         return update(it->second, state.animating, now);
     }
 
-    // Up to `limit` sub-chunks to rebuild, urgent ones first.
+    // Removes everything from a render queue that is on screen as terrain and at rest. This runs for every container in
+    // view on every frame. `describe` returns the state (its block is not looked at) or nullopt to keep the entry.
+    template <class Queue, class Describe>
+    std::size_t removeBaked(Queue& queue, std::int64_t now, Describe&& describe) {
+        std::lock_guard const guard(mRecordMutex);
+        if (auto const losses = mScreenLosses.load(); losses != mSeenLosses) {
+            mSeenLosses = losses;
+            mResting.clear();
+        }
+        return std::erase_if(queue, [&](auto const& entry) {
+            std::optional<ActorState> const state = describe(entry);
+            if (!state || state->animating) return false;
+            if (mResting.contains(*state, now)) return true;
+            if (!isResting(*state)) return false;
+            mResting.insert(*state, now);
+            return true;
+        });
+    }
+
+    // The game started drawing this geometry for a sub-chunk.
+    void shown(Pos const& subChunk, void const* geometry);
+
+    // Every urgent rebuild and up to `limit` others.
     [[nodiscard]] std::vector<RebuildRequest> takeRebuilds(std::size_t limit);
 
     // Drops actors that were not drawn for a while.
@@ -115,19 +151,85 @@ public:
 
     [[nodiscard]] PartPtr find(Pos const& pos, void const* block) const;
 
+    // A mesh for this sub-chunk was built and contains exactly these parts.
+    void built(Pos const& subChunk, void const* geometry, std::vector<PartPtr> parts);
+
 private:
     struct Record {
         Pos                  pos;
         void const*          block{};
         void const*          paired{};
         std::vector<PartPtr> parts;
+        std::int64_t         createdAt{};
         std::int64_t         lastSeen{};
         std::int64_t         lastRequest{};
+        std::int64_t         coveredSince{-1}; // since when an outdated mesh stands in for it, -1 for not
         int                  attempts{};
 
         [[nodiscard]] bool matches(ActorState const& s) const {
             return pos == s.pos && block == s.block && paired == s.paired;
         }
+    };
+
+    struct Build {
+        std::uint64_t        serial{};
+        std::vector<PartPtr> parts;
+    };
+
+    struct ShownChunk {
+        void const*          geometry{};
+        std::uint64_t        serial{};
+        std::vector<PartPtr> parts;
+    };
+
+    // The actors removeBaked() found on screen and at rest. Looking up the records costs several cache misses for each
+    // of what can be tens of thousands of containers per frame. The queue has nearly the same order every frame, so
+    // the entry after the last hit is tried first and memory is read front to back. There is no single removal: any
+    // change for the worse clears the set, and the next frame fills it again.
+    class RestingSet {
+    public:
+        [[nodiscard]] bool contains(ActorState const& state, std::int64_t now) {
+            if (mNext >= mEntries.size() || mEntries[mNext].actor != state.actor) {
+                auto const it = mIndex.find(state.actor);
+                if (it == mIndex.end()) return false;
+                mNext = it->second;
+            }
+            auto& entry = mEntries[mNext++];
+            if (entry.paired != state.paired || !(entry.pos == state.pos)) return false;
+            entry.seenSeconds = static_cast<std::uint32_t>(now / 1000);
+            return true;
+        }
+
+        void insert(ActorState const& state, std::int64_t now) {
+            Entry const entry{state.actor, state.paired, state.pos, static_cast<std::uint32_t>(now / 1000)};
+            auto const [it, added] = mIndex.try_emplace(state.actor, static_cast<std::uint32_t>(mEntries.size()));
+            if (added) mEntries.push_back(entry);
+            else mEntries[it->second] = entry;
+            mNext = it->second + 1;
+        }
+
+        void clear() {
+            mEntries.clear();
+            mIndex.clear();
+            mNext = 0;
+        }
+
+        template <class Fn>
+        void forEach(Fn&& fn) const {
+            for (auto const& entry : mEntries) fn(entry.actor, std::int64_t{entry.seenSeconds} * 1000);
+        }
+
+    private:
+        struct Entry {
+            void const*   actor{};
+            void const*   paired{};
+            Pos           pos;
+            std::uint32_t seenSeconds{};
+        };
+
+        std::vector<Entry>                             mEntries;
+        std::unordered_map<void const*, std::uint32_t> mIndex;
+        std::size_t                                    mNext{};
     };
 
     static constexpr std::size_t FilterWords = 16;
@@ -138,18 +240,34 @@ private:
         );
     }
 
-    bool update(Record& record, bool animating, std::int64_t now);
-    void publish(PartPtr const& part);
-    void retire(Record& record);
-    void request(Pos const& block, bool urgent);
+    [[nodiscard]] bool isResting(ActorState const& state) const;
+    bool               update(Record& record, bool animating, std::int64_t now);
+    void               publish(PartPtr const& part);
+    void               unpublish(PartPtr const& part);
+    [[nodiscard]] bool isPublished(PartPtr const& part) const;
+    void               retire(Record& record);
+    void               request(Pos const& block, bool urgent);
+    [[nodiscard]] bool isCovered(Pos const& pos) const;
 
+    // Lock order: records, then parts or screen.
     std::mutex                              mRecordMutex;
     std::unordered_map<void const*, Record> mRecords;
     std::unordered_map<Pos, bool, PosHash>  mRebuilds; // sub-chunk -> urgent
+    RestingSet                              mResting;
+    std::uint64_t                           mSeenLosses{};
 
     mutable std::shared_mutex                 mPartMutex;
     std::unordered_map<Pos, PartPtr, PosHash> mParts;
     std::atomic<std::uint64_t>                mFilter[FilterWords]{};
+
+    mutable std::mutex                           mScreenMutex;
+    std::unordered_set<Pos, PosHash>             mContainerChunks; // sub-chunks that ever had a part
+    std::unordered_map<void const*, Build>       mBuilds;          // by geometry
+    std::unordered_map<Pos, ShownChunk, PosHash> mShownChunks;
+    std::unordered_map<Pos, PartPtr, PosHash>    mShownParts;
+    std::uint64_t                                mSerial{};
+    std::atomic<bool>                            mReportsScreen{false};
+    std::atomic<std::uint64_t>                   mScreenLosses{}; // times that parts went off screen
 };
 
 } // namespace bbbe::core

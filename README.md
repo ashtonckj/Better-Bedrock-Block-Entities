@@ -44,7 +44,7 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 
 | Command        | What it does                                                     |
 | -------------- | ---------------------------------------------------------------- |
-| `/bbbe status` | Shows how many block entities are baked and how many draws it saves |
+| `/bbbe status` | Shows how many block entities are baked and what they cost per frame |
 | `/bbbe off`    | Back to vanilla rendering, for comparing                         |
 | `/bbbe on`     | Turns it on again                                                |
 
@@ -59,13 +59,13 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `enderChests`     | `true`  | Ender chests                                                                          |
 | `shulkerBoxes`    | `true`  | Shulker boxes                                                                         |
 | `animations`      | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
-| `handoffMs`       | `250`   | How long a container is drawn both ways after baking. Raise it if closed lids flicker |
-| `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick                                             |
+| `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
 
 ## Known limits
 
 - Containers are baked the first time you look at them, so a big storage room takes a moment to settle.
-- When you open a container, its closed lid can stay visible for a moment until the terrain is rebuilt.
+- A lid starts to move, and a second chest joins the first, once the terrain around it is rebuilt. The more containers
+  share a 16x16x16 area, the longer that takes.
 - Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
 
 ## Build
@@ -98,9 +98,10 @@ xmake run core-tests
 ### How it works
 
 - `src/core/Model` holds the chest and shulker box models and maps their faces to the vanilla textures.
-- `src/core/BakeRegistry` decides what is baked. A container is hidden only after the mesher has reported it as baked,
-  so if anything fails the vanilla renderer simply keeps drawing it.
-- `src/render/Renderer` hooks the block entity dispatcher and the chunk mesher.
+- `src/core/BakeRegistry` decides what is baked. The two renderers swap when the game puts the new mesh on screen, so a
+  container is never drawn twice, and if anything fails the vanilla renderer simply keeps drawing it.
+- `src/render/Renderer` hooks the chunk mesher, the block entity dispatcher and the camera's block entity queues, from
+  which it removes containers at rest.
 - `src/render/Emitter` lets the game tessellate a box and replaces its texture coordinates.
 - `resource_packs` adds the vanilla container textures to the terrain atlas by path, so texture packs keep working.
 

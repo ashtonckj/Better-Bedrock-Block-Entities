@@ -22,7 +22,6 @@ BetterBlockEntities& BetterBlockEntities::getInstance() {
 }
 
 void BetterBlockEntities::applyConfig() {
-    mConfig.handoffMs       = std::clamp(mConfig.handoffMs, 0, 5000);
     mConfig.rebuildsPerTick = std::clamp(mConfig.rebuildsPerTick, 1, 256);
     render::configure(mConfig);
 }

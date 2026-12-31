@@ -2,9 +2,12 @@
 #include "core/BakeRegistry.h"
 #include "core/Model.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -55,14 +58,14 @@ void testBounds() {
     CHECK(near(cuboidBounds(chest(Horizontal::North), 2)->min.z, 0));
     CHECK(near(cuboidBounds(chest(Horizontal::West), 2)->min.x, 0));
     CHECK(near(cuboidBounds(chest(Horizontal::East), 2)->max.x, 1));
-    // The shulker base (8 px tall) sits on the side opposite to its facing.
-    auto const base = [](Face f) { return *cuboidBounds({ModelKind::ShulkerBox, 0, shulkerRotation(f)}, 0); };
-    CHECK(near(base(Face::Up).min.y, 0) && near(base(Face::Up).max.y, 0.5f));
-    CHECK(near(base(Face::Down).min.y, 0.5f));
-    CHECK(near(base(Face::North).min.z, 0.5f));
-    CHECK(near(base(Face::South).max.z, 0.5f));
-    CHECK(near(base(Face::West).min.x, 0.5f));
-    CHECK(near(base(Face::East).max.x, 0.5f));
+    // The shulker lid (its closed part is 8 px tall) sits on the side it faces.
+    auto const lid = [](Face f) { return *cuboidBounds({ModelKind::ShulkerBox, 0, shulkerRotation(f)}, 0); };
+    CHECK(near(lid(Face::Up).min.y, 0.5f) && near(lid(Face::Up).max.y, 1));
+    CHECK(near(lid(Face::Down).max.y, 0.5f));
+    CHECK(near(lid(Face::North).max.z, 0.5f));
+    CHECK(near(lid(Face::South).min.z, 0.5f));
+    CHECK(near(lid(Face::West).max.x, 0.5f));
+    CHECK(near(lid(Face::East).min.x, 0.5f));
     CHECK(!cuboidBounds(chest(Horizontal::South), 3));
 }
 
@@ -116,7 +119,13 @@ void testQuads() {
                 CHECK(again && near(again->uv[0].u, quad->uv[2].u) && near(again->uv[0].v, quad->uv[2].v));
                 CHECK(!mapQuad(shape, c, moved, 1e-3f));
             }
-            CHECK(visible == (shape.kind == ModelKind::DoubleChest ? 4 : 5));
+            // The mask for the game must name the same faces; facesOf() lists them in the order of Face.
+            unsigned mask = 0;
+            for (unsigned f = 0; f < 6; ++f)
+                if (auto const quad = mapQuad(shape, c, facesOf(*bounds)[f], 1e-3f); quad && quad->visible) mask |= 1u << f;
+            CHECK(mask == visibleFaces(shape, c));
+            if (shape.kind == ModelKind::SingleChest) CHECK(visible == 5);
+            if (shape.kind == ModelKind::DoubleChest) CHECK(visible == 4);
         }
     }
     auto const  south = chest(Horizontal::South);
@@ -129,74 +138,197 @@ void testQuads() {
     CHECK(near(front->uv[2].u * 64, 28) && near(front->uv[2].v * 64, 34));
 }
 
+// The visible faces of a closed shulker box must tile its six sides exactly: any overlap is z-fighting.
+void testShulkerHasNoOverlap() {
+    for (int f = 0; f < 6; ++f) {
+        Shape const shape{ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))};
+        std::map<std::array<int, 3>, int> cover; // side, then pixel on that side
+        for (int c = 0; c < cuboidCount(shape.kind); ++c) {
+            auto const bounds = *cuboidBounds(shape, c);
+            for (int side = 0; side < 6; ++side) {
+                auto const quad = mapQuad(shape, c, facesOf(bounds)[side], 1e-3f);
+                if (!quad->visible) continue;
+                int const axis = side < 2 ? 1 : side < 4 ? 2 : 0, a = (axis + 1) % 3, b = (axis + 2) % 3;
+                CHECK(near(side % 2 ? bounds.max[axis] : bounds.min[axis], side % 2 ? 1.0f : 0.0f));
+                for (int x = std::lround(bounds.min[a] * 16); x < std::lround(bounds.max[a] * 16); ++x)
+                    for (int y = std::lround(bounds.min[b] * 16); y < std::lround(bounds.max[b] * 16); ++y)
+                        ++cover[{side, x, y}];
+            }
+        }
+        CHECK(cover.size() == 6 * 16 * 16);
+        for (auto const& [pixel, count] : cover) CHECK(count == 1);
+    }
+}
+
 struct World {
     BakeRegistry registry;
     int          made{};
     int          block{};
+    int          geometries[16]{};
+    int          nextGeometry{};
 
-    bool visit(int& actor, Pos pos, bool animating, std::int64_t now, void const* paired = nullptr) {
-        return registry.visit({&actor, pos, &block, paired, animating}, now, [&] {
+    PartPtr part(Pos pos) {
+        auto part   = std::make_shared<Part>();
+        part->pos   = pos;
+        part->block = &block;
+        return part;
+    }
+
+    bool visit(int& actor, Pos pos, bool animating, std::int64_t now) {
+        return registry.visit({&actor, pos, &block, nullptr, animating}, now, [&] {
             ++made;
-            auto part   = std::make_shared<Part>();
-            part->pos   = pos;
-            part->block = &block;
-            return std::vector<PartPtr>{part};
+            return std::vector<PartPtr>{part(pos)};
         });
     }
 
-    // What the mesher does for one block.
-    void mesh(Pos pos, std::int64_t now) {
-        auto const part = registry.find(pos, &block);
-        if (!part) return;
-        std::int64_t none = 0;
-        if (part->wanted) part->bakedAt.compare_exchange_strong(none, now);
-        else part->bakedAt = 0;
+    bool visitPair(int& actor, Pos pos, int& other, Pos otherPos, std::int64_t now) {
+        return registry.visit({&actor, pos, &block, &other, false}, now, [&] {
+            ++made;
+            return std::vector<PartPtr>{part(pos), part(otherPos)};
+        });
     }
+
+    // What the mesher does for a sub-chunk; the result is not on screen yet.
+    void const* build(Pos subChunk, std::vector<Pos> const& blocks, std::int64_t now) {
+        std::vector<PartPtr> emitted;
+        for (auto const& pos : blocks) {
+            auto const part = registry.find(pos, &block);
+            if (!part) continue;
+            std::int64_t none = 0;
+            if (part->wanted) {
+                part->bakedAt.compare_exchange_strong(none, now);
+                emitted.push_back(part);
+            } else part->bakedAt = 0;
+        }
+        void const* const geometry = &geometries[nextGeometry++ % 16];
+        registry.built(subChunk, geometry, std::move(emitted));
+        return geometry;
+    }
+
+    void rebuildAndShow(Pos pos, std::int64_t now) { registry.shown(subChunkOf(pos), build(subChunkOf(pos), {pos}, now)); }
 };
 
 void testLifecycle() {
-    World world;
-    int   actor{};
-    Pos   pos{-1, 64, 17};
-    CHECK(!world.registry.mayContain(&world.block));
+    World     world;
+    int       actor{};
+    Pos const pos{-1, 64, 17};
+    int       elsewhere{};
+    world.visit(elsewhere, {500, 0, 0}, false, 0);
+    world.rebuildAndShow({500, 0, 0}, 1); // the game does report what is on screen
+    (void)world.registry.takeRebuilds(8);
     CHECK(!world.visit(actor, pos, false, 1000)); // first sight: drawn by vanilla, bake requested
     CHECK(world.registry.mayContain(&world.block));
     auto rebuilds = world.registry.takeRebuilds(8);
     CHECK(rebuilds.size() == 1 && (rebuilds[0].subChunk == Pos{-1, 4, 1}) && !rebuilds[0].urgent);
-    CHECK(!world.visit(actor, pos, false, 1100)); // not baked yet
-    CHECK(world.registry.takeRebuilds(8).empty()); // and not asked for again right away
-    world.mesh(pos, 1200);
-    CHECK(!world.visit(actor, pos, false, 1300)); // hand-off: both drawn
-    CHECK(world.visit(actor, pos, false, 1500));  // baked
-    CHECK(world.made == 1);
-
-    CHECK(!world.visit(actor, pos, true, 2000)); // lid opens: vanilla draws at once
-    rebuilds = world.registry.takeRebuilds(8);
-    CHECK(rebuilds.size() == 1 && rebuilds[0].urgent);
-    world.mesh(pos, 2010);
-    CHECK(!world.visit(actor, pos, true, 2100));
-    CHECK(!world.visit(actor, pos, false, 3000)); // closed again
-    CHECK(world.registry.takeRebuilds(8).size() == 1);
-    CHECK(!world.visit(actor, pos, false, 9000)); // never hidden before the mesher confirms
-    world.mesh(pos, 9010);
-    CHECK(world.visit(actor, pos, false, 9500));
-
-    int replacement{}; // a new chest at the same place must be drawn until it is baked itself
-    CHECK(!world.visit(replacement, pos, false, 9600));
+    CHECK(!world.visit(actor, pos, false, 1100));
+    CHECK(world.registry.takeRebuilds(8).empty()); // not asked for again right away
+    auto const* mesh = world.build(subChunkOf(pos), {pos}, 1200);
+    CHECK(!world.visit(actor, pos, false, 5000)); // built but not on screen: vanilla keeps drawing, however long it takes
+    world.registry.shown(subChunkOf(pos), mesh);
+    CHECK(world.visit(actor, pos, false, 5001)); // on screen: swapped at once
     CHECK(world.made == 2);
+
+    CHECK(world.visit(actor, pos, true, 6000)); // lid opens: the mesh still shows it closed, so do not draw both
+    rebuilds = world.registry.takeRebuilds(0);
+    CHECK(rebuilds.size() == 1 && rebuilds[0].urgent);
+    mesh = world.build(subChunkOf(pos), {pos}, 6010);
+    CHECK(world.visit(actor, pos, true, 6020));
+    world.registry.shown(subChunkOf(pos), mesh);
+    CHECK(!world.visit(actor, pos, true, 6030)); // gone from the mesh: vanilla draws the moving lid
+    CHECK(!world.visit(actor, pos, false, 7000)); // closed again
+    CHECK(world.registry.takeRebuilds(8).size() == 1);
+    CHECK(!world.visit(actor, pos, false, 7100));
+    world.rebuildAndShow(pos, 7200);
+    CHECK(world.visit(actor, pos, false, 7201));
+
+    // A mesh that never arrives must not freeze the lid.
+    CHECK(world.visit(actor, pos, true, 8000));
+    CHECK(!world.visit(actor, pos, true, 8000 + world.registry.settings.holdMs));
+    CHECK(!world.visit(actor, pos, true, 9999));
 }
 
-void testPairChangeRebakes() {
-    World world;
-    int   actor{}, other{};
-    Pos   pos{0, 0, 0};
-    world.visit(actor, pos, false, 1);
-    world.mesh(pos, 2);
-    CHECK(world.visit(actor, pos, false, 1000));
-    (void)world.registry.takeRebuilds(8);
-    CHECK(!world.visit(actor, pos, false, 1001, &other));
-    CHECK(world.made == 2);
-    CHECK(world.registry.takeRebuilds(8).size() == 1);
+// The recording that showed two latches: a second chest is placed next to a baked one.
+void testSingleBecomesDouble() {
+    World     world;
+    int       left{}, right{};
+    Pos const l{3, 0, 3}, r{4, 0, 3}, chunk{0, 0, 0};
+    world.visit(left, l, false, 0);
+    world.rebuildAndShow(l, 1);
+    CHECK(world.visit(left, l, false, 2));
+
+    // Pairing is noticed before the game rebuilds the terrain.
+    world.visitPair(left, l, right, r, 100);
+    CHECK(world.visitPair(left, l, right, r, 101)); // the old single chest is still on screen: draw no double over it
+    auto const* mesh = world.build(chunk, {l, r}, 110);
+    CHECK(world.visitPair(left, l, right, r, 120));
+    world.registry.shown(chunk, mesh);
+    CHECK(world.visitPair(left, l, right, r, 130)); // one rebuild was enough
+    CHECK(world.registry.find(l, &world.block)->onScreen != 0 && world.registry.find(r, &world.block)->onScreen != 0);
+
+    // Breaking the right half leaves a single chest again.
+    CHECK(world.visit(left, l, false, 200)); // still covered by the old double
+    world.registry.shown(chunk, world.build(chunk, {l}, 210));
+    CHECK(world.visit(left, l, false, 220));
+    CHECK(world.made == 3);
+}
+
+void testScreenReports() {
+    World     world;
+    int       actor{};
+    Pos const pos{0, 0, 0};
+    world.visit(actor, pos, false, 0);
+    auto const* first = world.build(pos, {pos}, 1);
+    world.visit(actor, pos, true, 2);
+    auto const* second = world.build(pos, {pos}, 3); // without the chest
+    world.registry.shown(pos, second);
+    world.registry.shown(pos, first); // another camera catching up must not bring the old mesh back
+    CHECK(!world.visit(actor, pos, true, 4));
+    int const unrelated{};
+    world.registry.shown({9, 9, 9}, &unrelated); // terrain without containers
+    CHECK(!world.visit(actor, pos, true, 5));
+
+    // Without any reports from the game the time since the build decides.
+    World silent;
+    silent.visit(actor, pos, false, 0);
+    (void)silent.build(pos, {pos}, 10);
+    CHECK(!silent.visit(actor, pos, false, 500));
+    CHECK(silent.visit(actor, pos, false, 10 + silent.registry.settings.fallbackMs));
+}
+
+void testQueueFilter() {
+    World              world;
+    std::array<int, 3> actors{};
+    auto const         posOf = [](int i) { return Pos{i, 0, 0}; };
+    for (int i = 0; i < 3; ++i) world.visit(actors[i], posOf(i), false, 0);
+    auto const filter = [&](int animating) {
+        std::vector<int> queue{0, 1, 2, 7};
+        auto const       removed = world.registry.removeBaked(queue, 1, [&](int i) -> std::optional<ActorState> {
+            if (i == 7) return std::nullopt; // a sign
+            return ActorState{&actors[i], posOf(i), nullptr, nullptr, i == animating};
+        });
+        CHECK(removed + queue.size() == 4);
+        return queue;
+    };
+    CHECK((filter(-1) == std::vector<int>{0, 1, 2, 7})); // nothing is on screen yet
+    world.registry.shown({0, 0, 0}, world.build({0, 0, 0}, {posOf(0), posOf(1), posOf(2)}, 1));
+    CHECK((filter(-1) == std::vector<int>{7}));
+    CHECK((filter(-1) == std::vector<int>{7}));
+    CHECK((filter(1) == std::vector<int>{1, 7})); // an opening chest has to reach the dispatcher
+    world.visit(actors[1], posOf(1), true, 2);
+    CHECK((filter(-1) == std::vector<int>{1, 7})); // closed again, but no longer part of the wanted mesh
+    world.visit(actors[1], posOf(1), false, 3);
+    CHECK((filter(-1) == std::vector<int>{7}));
+    world.registry.shown({0, 0, 0}, world.build({0, 0, 0}, {posOf(0)}, 4)); // two are gone from the mesh on screen
+    CHECK((filter(-1) == std::vector<int>{1, 2, 7}));
+    // Only seen by the filter, which has to be enough not to be forgotten.
+    auto const          later = world.registry.settings.forgetMs + 5000;
+    std::vector<int>    queue{0};
+    (void)world.registry.removeBaked(queue, later, [&](int i) -> std::optional<ActorState> {
+        return ActorState{&actors[i], posOf(i), nullptr, nullptr, false};
+    });
+    CHECK(queue.empty());
+    world.registry.sweep(later + 1000);
+    CHECK(world.registry.counts().tracked == 1);
 }
 
 void testGivesUpAndLimits() {
@@ -209,7 +341,7 @@ void testGivesUpAndLimits() {
     CHECK(world.registry.takeRebuilds(16).size() == 16);
     CHECK(world.registry.takeRebuilds(100).size() == 24);
     world.registry.releaseAll();
-    CHECK(world.registry.takeRebuilds(100).size() == 40);
+    CHECK(world.registry.takeRebuilds(0).size() == 40); // urgent ones ignore the limit
     CHECK(!world.registry.find({0, 0, 0}, &world.block));
     world.visit(actor, {0, 0, 0}, false, 200000);
     world.registry.sweep(200001);
@@ -220,20 +352,57 @@ void testGivesUpAndLimits() {
     CHECK(!world.registry.mayContain(&world.block));
 }
 
-// Meshers racing with the main thread: a hidden chest must always be one the mesher has baked.
+// Something that could not be baked at first sight gets another chance.
+void testReconsiders() {
+    BakeRegistry registry;
+    int          actor{}, block{}, made{};
+    auto const   none = [&] {
+        ++made;
+        return std::vector<PartPtr>{};
+    };
+    ActorState const state{&actor, {}, &block, nullptr, false};
+    for (std::int64_t t = 0; t < registry.settings.reconsiderMs; t += 100) CHECK(!registry.visit(state, t, none));
+    CHECK(made == 1);
+    registry.visit(state, registry.settings.reconsiderMs, none);
+    CHECK(made == 2);
+}
+
+// Meshers racing with the main thread: whatever is left out of drawing at rest must be on screen.
 void testThreads() {
-    World             world;
-    std::atomic<bool> stop{false};
-    std::vector<int>  actors(64);
-    auto const        posOf = [](int i) { return Pos{i * 3, i % 5, -i}; };
+    World                    world;
+    std::atomic<bool>        stop{false};
+    std::vector<int>         actors(64);
+    auto const               posOf = [](int i) { return Pos{(i % 4) * 16, i / 4, 0}; };
     std::vector<std::thread> meshers;
+    std::mutex               readyMutex;
+    std::vector<std::pair<Pos, void const*>> ready;
+    std::vector<int>         memory(4096);
     for (int t = 0; t < 4; ++t)
-        meshers.emplace_back([&] {
-            while (!stop)
-                for (int i = 0; i < 64; ++i) world.mesh(posOf(i), 1);
+        meshers.emplace_back([&, t] {
+            for (int n = 0; !stop; ++n) {
+                std::vector<PartPtr> emitted;
+                Pos const            chunk{t, 0, 0};
+                for (int i = t; i < 64; i += 4) {
+                    auto const part = world.registry.find(posOf(i), &world.block);
+                    if (!part) continue;
+                    if (part->wanted) {
+                        part->bakedAt = 1;
+                        emitted.push_back(part);
+                    } else part->bakedAt = 0;
+                }
+                void const* const geometry = &memory[t * 1024 + n % 1024];
+                world.registry.built(chunk, geometry, std::move(emitted));
+                std::lock_guard const guard(readyMutex);
+                if (ready.size() < 64) ready.emplace_back(chunk, geometry);
+            }
         });
     int hidden = 0;
     for (std::int64_t frame = 0; frame < 3000; ++frame) {
+        {
+            std::lock_guard const guard(readyMutex);
+            for (auto const& [chunk, geometry] : ready) world.registry.shown(chunk, geometry);
+            ready.clear();
+        }
         for (int i = 0; i < 64; ++i) hidden += world.visit(actors[i], posOf(i), (frame / 100 + i) % 7 == 0, 1000 + frame);
         (void)world.registry.takeRebuilds(16);
         if (frame % 1000 == 999) world.registry.releaseAll();
@@ -241,6 +410,35 @@ void testThreads() {
     stop = true;
     for (auto& thread : meshers) thread.join();
     CHECK(hidden > 0);
+}
+
+// 30,000 containers in view: `--bench` prints what the filter costs per frame.
+void bench() {
+    World            world;
+    constexpr int    Count = 30000;
+    std::vector<int> actors(Count), queue(Count);
+    auto const       posOf = [](int i) { return Pos{i % 31, i / 961, i / 31 % 31}; };
+    std::map<std::array<int, 3>, std::vector<Pos>> chunks;
+    for (int i = 0; i < Count; ++i) {
+        world.visit(actors[i], posOf(i), false, 0);
+        auto const c = subChunkOf(posOf(i));
+        chunks[{c.x, c.y, c.z}].push_back(posOf(i));
+    }
+    for (auto const& [c, blocks] : chunks) {
+        Pos const chunk{c[0], c[1], c[2]};
+        world.registry.shown(chunk, world.build(chunk, blocks, 1));
+    }
+    auto const  start   = std::chrono::steady_clock::now();
+    std::size_t removed = 0;
+    for (int frame = 0; frame < 200; ++frame) {
+        for (int i = 0; i < Count; ++i) queue[i] = i;
+        auto q   = queue;
+        removed += world.registry.removeBaked(q, 1, [&](int i) -> std::optional<ActorState> {
+            return ActorState{&actors[i], posOf(i), nullptr, nullptr, false};
+        });
+    }
+    auto const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 200;
+    std::printf("filtering %zu containers: %.2f ms per frame\n", removed / 200, ms);
 }
 
 // `--dump` prints every visible quad for the offline preview: shape, corners, texture coordinates.
@@ -282,12 +480,20 @@ int main(int argc, char** argv) {
         dump();
         return 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
+        bench();
+        return 0;
+    }
     testBounds();
     testRotationsAreProper();
     testPairing();
     testQuads();
+    testShulkerHasNoOverlap();
     testLifecycle();
-    testPairChangeRebakes();
+    testSingleBecomesDouble();
+    testScreenReports();
+    testQueueFilter();
+    testReconsiders();
     testGivesUpAndLimits();
     testThreads();
     std::printf("%d checks, %d failed\n", gChecks, gFailures);
