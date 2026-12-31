@@ -33,7 +33,7 @@ struct Box {
     Vec3f min, max;
 };
 
-enum class ModelKind : std::uint8_t { SingleChest, DoubleChest, ShulkerBox };
+enum class ModelKind : std::uint8_t { SingleChest, DoubleChest, ShulkerBox, Bed, Bell, Head };
 
 // Horizontal directions in the order of the game's Direction::Type.
 enum class Horizontal : std::uint8_t { South = 0, West = 1, North = 2, East = 3 };
@@ -52,6 +52,11 @@ struct Rotation {
 [[nodiscard]] Rotation chestRotation(Horizontal facing);
 [[nodiscard]] Rotation shulkerRotation(Face facing);
 
+// `direction` points from the foot of the bed to its head.
+[[nodiscard]] Rotation bedRotation(Horizontal direction);
+[[nodiscard]] Rotation bellRotation();
+[[nodiscard]] Rotation headRotation();
+
 // Offset from the first half of a double chest to its second half.
 [[nodiscard]] Pos secondHalfOffset(Horizontal facing);
 
@@ -61,15 +66,27 @@ struct Rotation {
 // What one block contributes to the terrain mesh.
 struct Shape {
     ModelKind kind{ModelKind::SingleChest};
-    int       half{0}; // only for DoubleChest
+    int       half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
     Rotation  rotation{};
+    Vec3f     offset{};               // moves the model, in blocks
+    float     yawSin{0}, yawCos{1};   // turns the finished model around the vertical axis of the block, see turned()
+
+    [[nodiscard]] bool isTurned() const { return yawSin != 0 || yawCos != 1; }
 };
+
+// A head facing north, turned clockwise as seen from above.
+[[nodiscard]] Shape floorHead(float degrees);
+[[nodiscard]] Shape wallHead(Horizontal facing);
+
+// Applies the yaw of a shape to a point in block space, or to a direction.
+[[nodiscard]] Vec3f turned(Shape const& shape, Vec3f const& point);
+[[nodiscard]] Vec3f turnedDirection(Shape const& shape, Vec3f const& direction);
 
 inline constexpr int MaxCuboids = 8;
 
 [[nodiscard]] int cuboidCount(ModelKind kind);
 
-// Bounds of one cuboid in block space, or nullopt if this half does not contain it.
+// Bounds of one cuboid in block space before the yaw, or nullopt if this half does not contain it.
 [[nodiscard]] std::optional<Box> cuboidBounds(Shape const& shape, int cuboid);
 
 // Faces of cuboidBounds() that can be seen from outside the closed model: bit n is Face n.

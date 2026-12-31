@@ -29,11 +29,12 @@ struct Cuboid {
 struct Model {
     std::array<Cuboid, MaxCuboids> cuboids;
     int                            count;
-    Vec2f                          texture; // size in pixels
+    Vec2f                          texture;       // size in pixels
+    int                            splitAxis{-1}; // the axis along which the model spans two blocks
 };
 
 // The lid covers the top pixel row of the base, so the base starts below it to avoid z-fighting.
-constexpr Model chestModel(float width, float textureWidth) {
+constexpr Model chestModel(float width, float textureWidth, int splitAxis) {
     float const mid = width / 2;
     return {
         {{
@@ -43,11 +44,12 @@ constexpr Model chestModel(float width, float textureWidth) {
         }},
         3,
         {textureWidth, 64},
+        splitAxis,
     };
 }
 
-constexpr Model SingleChest = chestModel(16, 64);
-constexpr Model DoubleChest = chestModel(32, 128);
+constexpr Model SingleChest = chestModel(16, 64, -1);
+constexpr Model DoubleChest = chestModel(32, 128, 0);
 
 // Between y 8 and 12 the walls of lid and base share a plane: the lid has only its corners there and the base only a
 // tooth in the middle of each side. The mesher draws this layer without transparency, so just those parts are emitted.
@@ -73,8 +75,50 @@ constexpr Model shulkerModel() {
 
 constexpr Model ShulkerBox = shulkerModel();
 
+// Modelled standing up: the pillow is at y = 0, the mattress faces the front. bedRotation() lays it down.
+constexpr Model bedModel() {
+    constexpr Vec3f Leg{3, 3, 3};
+    constexpr auto  Hidden = bit(Front);
+    return {
+        {{
+            {{0, 0, 7}, {16, 32, 13}, {0, 0, 7}, {16, 32, 6}, 0, 0, 0},
+            {{0, 0, 13}, {3, 3, 16}, {0, 0, 13}, Leg, 0, 38, Hidden},
+            {{13, 0, 13}, {16, 3, 16}, {13, 0, 13}, Leg, 12, 38, Hidden},
+            {{0, 29, 13}, {3, 32, 16}, {0, 29, 13}, Leg, 0, 44, Hidden},
+            {{13, 29, 13}, {16, 32, 16}, {13, 29, 13}, Leg, 12, 44, Hidden},
+        }},
+        5,
+        {64, 64},
+        1,
+    };
+}
+
+constexpr Model Bed = bedModel();
+
+// The only model with y pointing up, which bellRotation() makes up for. The posts are part of the terrain already.
+constexpr Model Bell{
+    {{
+        {{5, 6, 5}, {11, 13, 11}, {5, 6, 5}, {6, 7, 6}, 0, 0, bit(Top)},
+        {{4, 4, 4}, {12, 6, 12}, {4, 4, 4}, {8, 2, 8}, 0, 13, 0},
+    }},
+    2,
+    {32, 32},
+};
+
+constexpr Model Head{
+    {{{{4, 8, 4}, {12, 16, 12}, {4, 8, 4}, {8, 8, 8}, 0, 0, 0}}},
+    1,
+    {64, 32},
+};
+
 constexpr Model const& modelOf(ModelKind kind) {
     switch (kind) {
+    case ModelKind::Bed:
+        return Bed;
+    case ModelKind::Bell:
+        return Bell;
+    case ModelKind::Head:
+        return Head;
     case ModelKind::DoubleChest:
         return DoubleChest;
     case ModelKind::ShulkerBox:
@@ -92,35 +136,52 @@ struct Piece {
 
 // The part of a cuboid that lies in this shape's block, still in whole-model coordinates.
 std::optional<Piece> pieceOf(Shape const& shape, Cuboid const& cuboid) {
-    Piece piece{cuboid.min, cuboid.max, cuboid.hidden};
-    if (shape.kind != ModelKind::DoubleChest) return piece;
+    Piece     piece{cuboid.min, cuboid.max, cuboid.hidden};
+    int const axis = modelOf(shape.kind).splitAxis;
+    if (axis < 0) return piece;
     float const low  = shape.half == 0 ? 0.0f : 16.0f;
     float const high = low + 16.0f;
-    if (piece.min.x < low) {
-        piece.min.x  = low;
-        piece.hidden = static_cast<std::uint8_t>(piece.hidden | bit(XMin));
+    if (piece.min[axis] < low) {
+        piece.min[axis] = low;
+        piece.hidden    = static_cast<std::uint8_t>(piece.hidden | bit(axis == 0 ? XMin : Top));
     }
-    if (piece.max.x > high) {
-        piece.max.x  = high;
-        piece.hidden = static_cast<std::uint8_t>(piece.hidden | bit(XMax));
+    if (piece.max[axis] > high) {
+        piece.max[axis] = high;
+        piece.hidden    = static_cast<std::uint8_t>(piece.hidden | bit(axis == 0 ? XMax : Bottom));
     }
-    if (piece.min.x >= piece.max.x) return std::nullopt;
+    if (piece.min[axis] >= piece.max[axis]) return std::nullopt;
     return piece;
 }
 
-float modelOffsetX(Shape const& shape) {
-    return shape.kind == ModelKind::DoubleChest && shape.half == 1 ? 16.0f : 0.0f;
+// Where this shape's block starts in the whole model.
+Vec3f blockOrigin(Shape const& shape) {
+    Vec3f     origin;
+    int const axis = modelOf(shape.kind).splitAxis;
+    if (axis >= 0 && shape.half == 1) origin[axis] = 16;
+    return origin;
 }
 
 Vec3f toBlock(Shape const& shape, Vec3f const& model) {
-    Vec3f const centred{(model.x - modelOffsetX(shape)) / 16 - 0.5f, 0.5f - model.y / 16, 0.5f - model.z / 16};
-    auto const  turned = shape.rotation.apply(centred);
-    return {turned.x + 0.5f, turned.y + 0.5f, turned.z + 0.5f};
+    auto const  origin = blockOrigin(shape);
+    Vec3f const centred{
+        (model.x - origin.x) / 16 - 0.5f,
+        0.5f - (model.y - origin.y) / 16,
+        0.5f - (model.z - origin.z) / 16
+    };
+    auto const p = shape.rotation.apply(centred);
+    return {p.x + 0.5f + shape.offset.x, p.y + 0.5f + shape.offset.y, p.z + 0.5f + shape.offset.z};
 }
 
 Vec3f toModel(Shape const& shape, Vec3f const& block) {
-    auto const centred = shape.rotation.applyInverse({block.x - 0.5f, block.y - 0.5f, block.z - 0.5f});
-    return {(centred.x + 0.5f) * 16 + modelOffsetX(shape), (0.5f - centred.y) * 16, (0.5f - centred.z) * 16};
+    auto const origin  = blockOrigin(shape);
+    auto const centred = shape.rotation.applyInverse(
+        {block.x - 0.5f - shape.offset.x, block.y - 0.5f - shape.offset.y, block.z - 0.5f - shape.offset.z}
+    );
+    return {
+        (centred.x + 0.5f) * 16 + origin.x,
+        (0.5f - centred.y) * 16 + origin.y,
+        (0.5f - centred.z) * 16 + origin.z
+    };
 }
 
 Vec2f texel(Cuboid const& c, ModelFace face, Vec3f const& p) {
@@ -192,6 +253,63 @@ Rotation shulkerRotation(Face facing) {
         break;
     }
     return {{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}};
+}
+
+Rotation bedRotation(Horizontal direction) {
+    // Tipping the model over makes its y = 0 end point north; from there on it is a turn like that of a chest.
+    auto const tip      = shulkerRotation(Face::North);
+    auto const opposite = static_cast<Horizontal>((static_cast<int>(direction) + 2) % 4);
+    auto const turn     = chestRotation(opposite);
+    Rotation   result;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+            int sum = 0;
+            for (int k = 0; k < 3; ++k) sum += turn.m[r][k] * tip.m[k][c];
+            result.m[r][c] = static_cast<std::int8_t>(sum);
+        }
+    return result;
+}
+
+Rotation bellRotation() { return shulkerRotation(Face::Down); }
+
+Rotation headRotation() { return chestRotation(Horizontal::North); }
+
+Shape floorHead(float degrees) {
+    Shape shape{ModelKind::Head, 0, headRotation()};
+    float const radians = degrees * 3.14159265f / 180;
+    shape.yawSin        = std::sin(radians);
+    shape.yawCos        = std::cos(radians);
+    return shape;
+}
+
+Shape wallHead(Horizontal facing) {
+    Shape shape{ModelKind::Head, 0, headRotation(), {0, 0.25f, 0.24f}};
+    switch (facing) {
+    case Horizontal::South:
+        shape.yawSin = 0;
+        shape.yawCos = -1;
+        break;
+    case Horizontal::West:
+        shape.yawSin = -1;
+        shape.yawCos = 0;
+        break;
+    case Horizontal::East:
+        shape.yawSin = 1;
+        shape.yawCos = 0;
+        break;
+    case Horizontal::North:
+        break;
+    }
+    return shape;
+}
+
+Vec3f turnedDirection(Shape const& shape, Vec3f const& d) {
+    return {d.x * shape.yawCos - d.z * shape.yawSin, d.y, d.x * shape.yawSin + d.z * shape.yawCos};
+}
+
+Vec3f turned(Shape const& shape, Vec3f const& point) {
+    auto const p = turnedDirection(shape, {point.x - 0.5f, point.y, point.z - 0.5f});
+    return {p.x + 0.5f, p.y, p.z + 0.5f};
 }
 
 Pos secondHalfOffset(Horizontal facing) {

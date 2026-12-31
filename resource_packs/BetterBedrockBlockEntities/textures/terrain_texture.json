@@ -93,6 +93,69 @@
         },
         "bbbe_shulker_yellow": {
             "textures": "textures/entity/shulker/shulker_yellow"
+        },
+        "bbbe_bed_black": {
+            "textures": "textures/entity/bed/black"
+        },
+        "bbbe_bed_blue": {
+            "textures": "textures/entity/bed/blue"
+        },
+        "bbbe_bed_brown": {
+            "textures": "textures/entity/bed/brown"
+        },
+        "bbbe_bed_cyan": {
+            "textures": "textures/entity/bed/cyan"
+        },
+        "bbbe_bed_gray": {
+            "textures": "textures/entity/bed/gray"
+        },
+        "bbbe_bed_green": {
+            "textures": "textures/entity/bed/green"
+        },
+        "bbbe_bed_light_blue": {
+            "textures": "textures/entity/bed/light_blue"
+        },
+        "bbbe_bed_lime": {
+            "textures": "textures/entity/bed/lime"
+        },
+        "bbbe_bed_magenta": {
+            "textures": "textures/entity/bed/magenta"
+        },
+        "bbbe_bed_orange": {
+            "textures": "textures/entity/bed/orange"
+        },
+        "bbbe_bed_pink": {
+            "textures": "textures/entity/bed/pink"
+        },
+        "bbbe_bed_purple": {
+            "textures": "textures/entity/bed/purple"
+        },
+        "bbbe_bed_red": {
+            "textures": "textures/entity/bed/red"
+        },
+        "bbbe_bed_silver": {
+            "textures": "textures/entity/bed/silver"
+        },
+        "bbbe_bed_white": {
+            "textures": "textures/entity/bed/white"
+        },
+        "bbbe_bed_yellow": {
+            "textures": "textures/entity/bed/yellow"
+        },
+        "bbbe_bell": {
+            "textures": "textures/entity/bell/bell"
+        },
+        "bbbe_head_skeleton": {
+            "textures": "textures/entity/skulls/skeleton"
+        },
+        "bbbe_head_wither_skeleton": {
+            "textures": "textures/entity/skulls/wither_skeleton"
+        },
+        "bbbe_head_zombie": {
+            "textures": "textures/entity/skulls/zombie"
+        },
+        "bbbe_head_creeper": {
+            "textures": "textures/entity/skulls/creeper"
         }
     }
 }

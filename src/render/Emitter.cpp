@@ -65,7 +65,12 @@ private:
 
 // Vertices are stored relative to an origin the headers do not tell us: the world, the sub-chunk or the tessellator's
 // own offset. The one that puts the quad on the cuboid is right.
-std::optional<core::MappedQuad> mapVertices(
+struct PlacedQuad {
+    core::MappedQuad quad;
+    glm::vec3        origin; // where the block starts
+};
+
+std::optional<PlacedQuad> mapVertices(
     core::Part const&            part,
     int                          cuboid,
     std::span<glm::vec3 const, 4> vertices,
@@ -88,7 +93,7 @@ std::optional<core::MappedQuad> mapVertices(
         // Far from the world origin a float cannot hold 1/16 exactly any more.
         float const reach     = std::max({std::abs(origin.x), std::abs(origin.y), std::abs(origin.z)});
         float const tolerance = std::clamp(reach * 0x1p-22f, 0.002f, 0.03f);
-        if (auto quad = core::mapQuad(part.shape, cuboid, corners, tolerance)) return quad;
+        if (auto quad = core::mapQuad(part.shape, cuboid, corners, tolerance)) return PlacedQuad{*quad, origin};
     }
     return std::nullopt;
 }
@@ -106,6 +111,7 @@ bool emitPart(
     auto&      positions = mesh.mPositions.get();
     auto&      uvs       = mesh.mTextureUVs[0].get();
     auto&      pbr       = mesh.mPBRTextureIndices.get();
+    auto&      normals   = mesh.mNormals.get();
     ShapeScope shape(blocks);
 
     for (int cuboid = 0; cuboid < core::cuboidCount(part.shape.kind); ++cuboid) {
@@ -133,15 +139,27 @@ bool emitPart(
                     tessellator.mPostTransformOffset.get()
                 );
                 if (!mapped) return Result::Unexpected;
-                hiddenFace = hiddenFace || !mapped->visible;
+                bool const visible = mapped->quad.visible;
+                hiddenFace         = hiddenFace || !visible;
                 for (int i = 0; i < 4; ++i) {
-                    auto const& uv = mapped->uv[i];
+                    auto const& uv = mapped->quad.uv[i];
                     uvs[quad + i]  = {
                         part.atlas.u0 + (part.atlas.u1 - part.atlas.u0) * uv.u,
                         part.atlas.v0 + (part.atlas.v1 - part.atlas.v0) * uv.v
                     };
                     if (pbr.size() == last) pbr[quad + i] = part.atlas.pbrHandle;
-                    if (!mapped->visible) positions[quad + i] = positions[quad];
+                    if (!visible) {
+                        positions[quad + i] = positions[quad];
+                        continue;
+                    }
+                    if (!part.shape.isTurned()) continue;
+                    auto const local    = positions[quad + i] - mapped->origin;
+                    auto const p        = core::turned(part.shape, {local.x, local.y, local.z});
+                    positions[quad + i] = mapped->origin + glm::vec3{p.x, p.y, p.z};
+                    if (normals.size() != last) continue;
+                    auto&      normal = normals[quad + i];
+                    auto const n      = core::turnedDirection(part.shape, {normal.x, normal.y, normal.z});
+                    normal            = {n.x, n.y, n.z, normal.w};
                 }
             }
             return hiddenFace ? Result::HiddenFace : Result::Ok;
