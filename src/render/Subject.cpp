@@ -10,6 +10,7 @@
 #include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/BedModel.h"
 #include "mc/client/model/models/BellModel.h"
+#include "mc/client/model/models/PiglinHeadModel.h"
 #include "mc/client/model/models/SerializedActorModel.h"
 #include "mc/client/model/models/SkeletonHeadModel.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
@@ -309,6 +310,33 @@ std::optional<int> headFacing(HeadType const& type, Block const& block) {
     return x < 0.4f ? 5 : 1;
 }
 
+// For the log: how large the parts of the game's own piglin head are. Ours follows geometry.piglin.
+void reportPiglinHead() {
+    static bool reported = false;
+    auto const* renderer = rendererFor<SkullBlockRenderer>(BlockActorRendererId::Skull);
+    if (reported || !renderer || !renderer->mPiglinHeadModel.get()) return;
+    reported          = true;
+    auto const& model = *renderer->mPiglinHeadModel.get();
+    std::string text;
+    for (auto const* part : {&model.mHead.get(), &model.mLeftEar.get(), &model.mRightEar.get()}) {
+        auto const& scale  = part->mScale.get();
+        auto const& box    = part->mAABB.get();
+        text              += fmt::format(
+            " [scale {:.3f} {:.3f} {:.3f}, box {:.3f} {:.3f} {:.3f} to {:.3f} {:.3f} {:.3f}]",
+            scale.x,
+            scale.y,
+            scale.z,
+            box.min.x,
+            box.min.y,
+            box.min.z,
+            box.max.x,
+            box.max.y,
+            box.max.z
+        );
+    }
+    logger().info("Piglin head of the game:{}", text);
+}
+
 std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
     auto const* type = headTypeOf(actor, block);
     if (!type) return refuse("unknown head " + block.getTypeName());
@@ -316,6 +344,7 @@ std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
     if (!facing) return {};
     auto const atlas = atlasRect(type->texture);
     if (!atlas) return {};
+    if (type->kind == ModelKind::PiglinHead) reportPiglinHead();
 
     constexpr core::Horizontal
         Walls[]{core::Horizontal::North, core::Horizontal::South, core::Horizontal::West, core::Horizontal::East};
@@ -450,15 +479,29 @@ std::vector<PartPtr> potParts(DecoratedPotBlockActor& actor, Block const& block)
 
 // ---- pistons ----
 
-// Long enough for the animations of the game and of OptiPiston to end, and for pistons in a running machine to stay out
-// of the terrain, where every move would cost a rebuild.
-constexpr int PistonRestTicks = 100;
+// Long enough for the animations of the game and of OptiPiston to end, which take four ticks at most. One that moves
+// again soon is part of a running machine and stays out of the terrain for longer, as every move costs rebuilds.
+constexpr int PistonRestTicks = 6, MachineRestTicks = 40;
 
 // A piston moves for a tenth of a second, so it cannot wait long for the terrain to let go of it.
 constexpr std::int64_t PistonHoldMs = 50;
 
-int                                        gTime{};
-std::unordered_map<BlockActor const*, int> gPistonMoves; // main thread: when they were last seen moving
+int gTime{};
+
+struct PistonMove {
+    int  last{};    // when it was last seen moving
+    bool machine{}; // it had just come to rest before that
+};
+
+std::unordered_map<BlockActor const*, PistonMove> gPistonMoves; // main thread
+
+void notePistonMove(BlockActor const* piston) {
+    auto const [it, isNew] = gPistonMoves.try_emplace(piston, PistonMove{gTime});
+    if (isNew) return;
+    auto& move   = it->second;
+    move.machine = move.machine || gTime - move.last >= 4;
+    move.last    = gTime;
+}
 
 bool isPistonMoving(PistonBlockActor const& piston) {
     PistonState const state    = piston.mState;
@@ -466,14 +509,15 @@ bool isPistonMoving(PistonBlockActor const& piston) {
     bool const        moving   = (state != PistonState::Expanded && state != PistonState::Retracted)
                               || piston.mProgress != expected || piston.mLastProgress != expected;
     if (moving) {
-        gPistonMoves.insert_or_assign(&piston, gTime);
+        notePistonMove(&piston);
         return true;
     }
     if (gPistonMoves.empty()) return false;
     auto const it = gPistonMoves.find(&piston);
     if (it == gPistonMoves.end()) return false;
-    if (gTime >= it->second && gTime - it->second < PistonRestTicks) return true;
-    gPistonMoves.erase(it);
+    int const since = gTime - it->second.last;
+    if (since >= 0 && since < (it->second.machine ? MachineRestTicks : PistonRestTicks)) return true;
+    if (since < 0 || since >= MachineRestTicks) gPistonMoves.erase(it);
     return false;
 }
 
@@ -788,9 +832,8 @@ void setSubjectTime(int ticks) {
     gTime = ticks;
     // Those that were broken or unloaded meanwhile.
     if (gPistonMoves.size() + gBellHits.size() < 1024) return;
-    auto const isOld = [](auto const& entry) { return gTime - entry.second > 200; };
-    std::erase_if(gPistonMoves, isOld);
-    std::erase_if(gBellHits, isOld);
+    std::erase_if(gPistonMoves, [](auto const& entry) { return gTime - entry.second.last > 200; });
+    std::erase_if(gBellHits, [](auto const& entry) { return gTime - entry.second > 200; });
 }
 
 unsigned pistonActivity(BlockActor const& actor) {
@@ -800,7 +843,13 @@ unsigned pistonActivity(BlockActor const& actor) {
     return 1 | state(piston.mState) << 1 | state(piston.mNewState) << 3;
 }
 
-void wakePiston(BlockActor const& actor) { gPistonMoves.insert_or_assign(&actor, gTime); }
+void wakePiston(BlockActor const& actor) { notePistonMove(&actor); }
+
+bool isPistonIdle(BlockActor const& actor) {
+    if (actor.mType != BlockActorType::PistonArm || !gConfig.pistons) return false;
+    auto const& piston = static_cast<PistonBlockActor const&>(actor);
+    return piston.mState == piston.mNewState && !isPistonMoving(piston);
+}
 
 void forgetTextures() {
     gAtlas.clear();

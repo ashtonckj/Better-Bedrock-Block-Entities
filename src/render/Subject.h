@@ -50,6 +50,9 @@ void setSubjectTime(int ticks);
 // The server told that this piston is about to move.
 void wakePiston(BlockActor const& actor);
 
+// A piston that has nothing to do in a tick, whether it is drawn as terrain or not.
+[[nodiscard]] bool isPistonIdle(BlockActor const& actor);
+
 // Some blocks are measured when the game draws them, and have no parts before that. True once this is settled.
 [[nodiscard]] bool isReadyToBake(BlockActor const& actor, Block const& block);
 

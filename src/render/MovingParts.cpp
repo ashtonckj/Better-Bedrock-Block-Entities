@@ -5,13 +5,16 @@
 #include "render/GameRenderers.h"
 
 #include "ll/api/io/Logger.h"
+#include "mc/client/game/IClientInstance.h"
 #include "mc/client/gui/screens/ScreenContext.h"
 #include "mc/client/renderer/BaseActorRenderContext.h"
+#include "mc/client/renderer/SupplementaryFieldAutoGenerationMode.h"
 #include "mc/client/renderer/Tessellator.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/block/BlockTessellator.h"
 #include "mc/client/renderer/blockactor/MovingBlockActorRenderer.h"
-#include "mc/common/client/renderer/helpers/MeshHelpers.h"
+#include "mc/client/renderer/ptexture/LightTexture.h"
+#include "mc/deps/minecraft_renderer/renderer/BedrockTextureData.h"
 #include "mc/deps/minecraft_renderer/renderer/Mesh.h"
 #include "mc/deps/minecraft_renderer/resources/ClientTexture.h"
 #include "mc/deps/minecraft_renderer/resources/OffscreenCaptureDescription.h"
@@ -19,8 +22,12 @@
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/block/Block.h"
 
+#include <array>
+#include <cstddef>
+#include <cstring>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 namespace bbbe::render {
 
@@ -28,12 +35,24 @@ namespace {
 
 ll::io::Logger& logger() { return BetterBlockEntities::getInstance().getSelf().getLogger(); }
 
+// What the graphics mode can do. The headers declare this type without its contents, so assigning it would copy next to
+// nothing. Byte 4 asks for normals and tangents and byte 6 for the materials of Vibrant Visuals.
+using Capabilities = std::array<std::byte, sizeof(BlockTessellator::mLightingModelCapabilities)>;
+static_assert(sizeof(Capabilities) == 8);
+constexpr std::size_t NeedsNormals = 4;
+
+Capabilities capabilitiesOf(BlockTessellator const& blocks) {
+    Capabilities result;
+    std::memcpy(result.data(), &blocks.mLightingModelCapabilities, result.size());
+    return result;
+}
+
 // The fields of BlockTessellator that decide how a block looks.
 struct TerrainSettings {
-    bool                                              normals{}, newFormat{}, occluder{}, region{}, ambientOcclusion{};
-    BakedBlockLightType                               light{};
-    int                                               layer{};
-    mce::framebuilder::FrameLightingModelCapabilities lighting{};
+    bool                normals{}, newFormat{}, occluder{}, region{}, ambientOcclusion{};
+    BakedBlockLightType light{};
+    int                 layer{};
+    Capabilities        lighting{};
 };
 
 std::mutex                     gSettingsMutex;
@@ -49,19 +68,19 @@ TerrainSettings settingsOf(BlockTessellator const& blocks) {
         blocks.mApplyAmbientOcclusion,
         blocks.mBakedLighting,
         blocks.mRenderingLayer,
-        blocks.mLightingModelCapabilities.get()
+        capabilitiesOf(blocks)
     };
 }
 
 void apply(BlockTessellator& blocks, TerrainSettings const& settings) {
-    blocks.mUseNormals                      = settings.normals;
-    blocks.mSupportsNewVertexFormat         = settings.newFormat;
-    blocks.mUseOccluder                     = settings.occluder;
-    blocks._tmpUseRegion                    = settings.region;
-    blocks.mApplyAmbientOcclusion           = settings.ambientOcclusion;
-    blocks.mBakedLighting                   = settings.light;
-    blocks.mRenderingLayer                  = settings.layer;
-    blocks.mLightingModelCapabilities.get() = settings.lighting;
+    blocks.mUseNormals              = settings.normals;
+    blocks.mSupportsNewVertexFormat = settings.newFormat;
+    blocks.mUseOccluder             = settings.occluder;
+    blocks._tmpUseRegion            = settings.region;
+    blocks.mApplyAmbientOcclusion   = settings.ambientOcclusion;
+    blocks.mBakedLighting           = settings.light;
+    blocks.mRenderingLayer          = settings.layer;
+    std::memcpy(&blocks.mLightingModelCapabilities, settings.lighting.data(), settings.lighting.size());
 }
 
 // Lets the tessellator of the game's renderer for moving blocks work as if it built terrain.
@@ -90,6 +109,26 @@ private:
     BlockSource*      mRegion;
     bool              mCached;
 };
+
+// The shaders of terrain need normals and tangents if the graphics mode has materials, as Vibrant Visuals does. Besides
+// the game moves texture coordinates a little towards the middle of their pixel, without which seams show up.
+SupplementaryFieldAutoGenerationMode fieldsFor(TerrainSettings const& settings) {
+    auto const normals = settings.lighting[NeedsNormals] != std::byte{0}
+                           ? SupplementaryFieldAutoGenerationMode::NormalsAndTangents
+                           : SupplementaryFieldAutoGenerationMode::None;
+    return static_cast<SupplementaryFieldAutoGenerationMode>(
+        static_cast<unsigned short>(normals) | static_cast<unsigned short>(SupplementaryFieldAutoGenerationMode::UVBias)
+    );
+}
+
+// The light texture as the game's renderer for moving blocks passes it on.
+mce::ClientTexture const* lightTextureOf(BaseActorRenderContext& context) {
+    auto const* const light = context.mClientInstance.getLightTexture();
+    if (!light) return nullptr;
+    mce::ClientTexture const* texture{};
+    std::memcpy(&texture, &light->mUnk815074, sizeof(texture));
+    return texture;
+}
 
 bool fail(std::string_view reason) {
     gFailed = true;
@@ -132,6 +171,10 @@ bool drawLikeTerrain(
     auto const             layer      = static_cast<std::size_t>(blockLayer);
     if (layer >= static_cast<std::size_t>(BlockRenderLayer::RenderlayerCount)) return false;
     auto const& material = renderer->mBlockMaterials[layer];
+    auto const  data     = renderer->mAtlasTexture->mClientTexture.get();
+    auto const* atlas    = data ? &data->mClientTexture.get() : nullptr;
+    auto const* light    = lightTextureOf(context);
+    if (!atlas || !light) return false;
 
     tessellator.begin({}, mce::PrimitiveMode::QuadList, 0, false);
     bool complete = true;
@@ -156,10 +199,32 @@ bool drawLikeTerrain(
             tessellator.end(Tessellator::UploadMode::Never, "bbbe", SupplementaryFieldAutoGenerationMode::None);
         return complete || fail("unexpected mesh data");
     }
-    std::variant<std::monostate, mce::TexturePtr, mce::ClientTexture, mce::ServerTexture> const texture{
-        renderer->mAtlasTexture.get()
-    };
-    MeshHelpers::renderMeshImmediately(screen, tessellator, material, texture, OffscreenCaptureDescription{});
+    static bool reported = false;
+    if (!std::exchange(reported, true)) {
+        auto const& data = tessellator.mMeshData.get();
+        logger().info(
+            "Moving block entities: {} vertices, {} normals, {} materials, {} lights, fields {}",
+            data.mPositions->size(),
+            data.mNormals->size(),
+            data.mPBRTextureIndices->size(),
+            data.mTextureUVs[1]->size(),
+            static_cast<int>(fieldsFor(*settings))
+        );
+    }
+    // The same steps as in the game's renderer for moving blocks.
+    std::array const textures{atlas, light};
+    auto const       mesh   = tessellator.end(Tessellator::UploadMode::Buffered, "bbbe", fieldsFor(*settings));
+    bool const       before = std::exchange(screen.isDrawingMovingBlock, true);
+    mesh.renderMesh(
+        screen,
+        material,
+        gsl::span<mce::ClientTexture const*>{const_cast<mce::ClientTexture const**>(textures.data()), textures.size()},
+        0,
+        0,
+        OffscreenCaptureDescription{},
+        nullptr
+    );
+    screen.isDrawingMovingBlock = before;
     return true;
 }
 

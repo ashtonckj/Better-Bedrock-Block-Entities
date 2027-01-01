@@ -80,6 +80,9 @@ struct Rotation {
 
 // `direction` points from the foot of the bed to its head.
 [[nodiscard]] Rotation bedRotation(Horizontal direction);
+
+// For a piston arm modelled with its head up.
+[[nodiscard]] Rotation pistonRotation(Face facing);
 [[nodiscard]] Rotation bellRotation();
 [[nodiscard]] Rotation headRotation();
 

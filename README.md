@@ -92,7 +92,9 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
   share a 16x16x16 area, the longer that takes.
 - Baked banners do not wave. Set `banners` to `false` if you would rather have them move.
 - If more than 64 lids, bells and heads move at once, the game draws the rest with its own, brighter lighting.
-- A piston returns to the terrain five seconds after its last move. Running machines cost what they do in vanilla.
+- A piston returns to the terrain a third of a second after it stops. One that keeps moving stays out for two seconds,
+  so running machines cost what they do in vanilla.
+- Things that move cannot be part of the terrain mesh. They are drawn one by one with the materials and light of terrain.
 - Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
 
 ## Build

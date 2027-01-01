@@ -879,19 +879,41 @@ Rotation shulkerRotation(Face facing) {
     return {{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}};
 }
 
-Rotation bedRotation(Horizontal direction) {
-    // Tipping the model over makes its y = 0 end point north; from there on it is a turn like that of a chest.
-    auto const tip      = shulkerRotation(Face::North);
-    auto const opposite = static_cast<Horizontal>((static_cast<int>(direction) + 2) % 4);
-    auto const turn     = chestRotation(opposite);
-    Rotation   result;
+// First one, then the other.
+static Rotation combined(Rotation const& first, Rotation const& second) {
+    Rotation result;
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) {
             int sum = 0;
-            for (int k = 0; k < 3; ++k) sum += turn.m[r][k] * tip.m[k][c];
+            for (int k = 0; k < 3; ++k) sum += second.m[r][k] * first.m[k][c];
             result.m[r][c] = static_cast<std::int8_t>(sum);
         }
     return result;
+}
+
+Rotation bedRotation(Horizontal direction) {
+    // Tipping the model over makes its y = 0 end point north; from there on it is a turn like that of a chest.
+    auto const opposite = static_cast<Horizontal>((static_cast<int>(direction) + 2) % 4);
+    return combined(shulkerRotation(Face::North), chestRotation(opposite));
+}
+
+Rotation pistonRotation(Face facing) {
+    // Unlike a shulker box, a piston on its side has the same edge at the top in all four directions.
+    auto const sideways = [](Horizontal direction) {
+        return combined(shulkerRotation(Face::South), chestRotation(direction));
+    };
+    switch (facing) {
+    case Face::North:
+        return sideways(Horizontal::North);
+    case Face::South:
+        return sideways(Horizontal::South);
+    case Face::West:
+        return sideways(Horizontal::West);
+    case Face::East:
+        return sideways(Horizontal::East);
+    default:
+        return shulkerRotation(facing);
+    }
 }
 
 Rotation bellRotation() { return shulkerRotation(Face::Down); }
@@ -960,7 +982,7 @@ Shape golem(ModelKind kind, Horizontal facing) {
     return shape;
 }
 
-Shape piston(ModelKind kind, Face facing) { return {kind, 0, shulkerRotation(facing)}; }
+Shape piston(ModelKind kind, Face facing) { return {kind, 0, pistonRotation(facing)}; }
 
 Shape turned(Shape shape, Vec3f pivot, Vec3f radians) {
     // Where the origin and the axes of the model go without the turn.
@@ -992,7 +1014,9 @@ Shape turned(Shape shape, Vec3f pivot, Vec3f radians) {
 }
 
 Shape ringing(Shape bell, Horizontal direction, float ticks) {
-    float const swing = std::sin(ticks / Pi) / (4 + ticks / 3);
+    // The game stops a bell after 50 ticks wherever it is. Here the last swings fade, so it does not jump into place.
+    float const fade  = std::clamp((50 - ticks) / 15, 0.0f, 1.0f);
+    float const swing = std::sin(ticks / Pi) / (4 + ticks / 3) * fade;
     Vec3f       radians;
     switch (direction) {
     case Horizontal::South:

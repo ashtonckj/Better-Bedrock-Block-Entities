@@ -14,8 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Banners with their patterns; baked ones do not wave
 - Copper golem statues in all poses and oxidation stages
 - Pistons and sticky pistons at rest, pulled in or stretched out; moving ones are left to the game or to OptiPiston
-- Lids, bells, pots and heads that move are shaded like terrain, so they do not light up any more; `/bbbe shade vanilla`
-  goes back to the look of the game
+- Lids, bells, pots and heads that move are shaded like terrain, with the materials of Vibrant Visuals, so they do not
+  light up any more; `/bbbe shade vanilla` goes back to the look of the game
 - Signs and hanging signs of all kinds of wood, and decorated pots with their designs
 - `/bbbe on`, `/bbbe off` and `/bbbe status`
 - `/bbbe status` shows the time spent on block entities per frame
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Block entities at rest are neither collected nor queued for drawing any more
-- Baked block entities at rest skip most of their client-side updates
+- Baked block entities at rest skip most of their client-side updates, and so do all pistons at rest, seen or not
 - New containers are baked as they appear instead of when they are first drawn, which shortens the lag after `/fill`
 - `/bbbe off` returns to vanilla a few chunks at a time instead of all at once
 

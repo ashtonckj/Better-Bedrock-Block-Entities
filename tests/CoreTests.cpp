@@ -317,6 +317,11 @@ void testPistons() {
         }
         CHECK(!(visibleFaces(head, 0) & 1u << (f ^ 1))); // the side that lies on the body
         CHECK(visibleFaces(piston(ModelKind::PistonArm, face), 0) == 0x3F);
+        if (f < 2) continue;
+        // On its side a piston has the same edge of the model at the top, whichever way it faces.
+        auto const top = pistonRotation(face).apply({0, 0, -1}), front = pistonRotation(face).apply({0, 1, 0});
+        CHECK(near(top.x, 0) && near(top.y, 1) && near(top.z, 0));
+        for (int axis = 0; axis < 3; ++axis) CHECK(near(front[axis], directions[f][axis]));
     }
 }
 
@@ -363,6 +368,7 @@ void testMotion() {
     auto const  still = extentOf(bell), before = extentOf(ringing(bell, Horizontal::East, 0));
     for (int axis = 0; axis < 3; ++axis) CHECK(near(still.min[axis], before.min[axis]));
     auto const hit = extentOf(ringing(bell, Horizontal::East, 4));
+    CHECK(near(extentOf(ringing(bell, Horizontal::East, 49.9f)).max.x, still.max.x)); // no jump at the end
     CHECK(hit.max.x > still.max.x + 0.05f && near(hit.min.z, still.min.z));
     CHECK(extentOf(ringing(bell, Horizontal::South, 4)).max.z > still.max.z + 0.05f);
     auto const pot = decoratedPot(Horizontal::South);
@@ -704,9 +710,11 @@ void testPartition() {
         if (i == 9) return std::nullopt;
         return ActorState{&actors[i], posOf(i), nullptr, nullptr, false};
     };
-    CHECK(world.registry.allResting(std::vector<int>{0, 2, 3}, describe));
-    CHECK(!world.registry.allResting(std::vector<int>{0, 1}, describe)); // not baked
-    CHECK(!world.registry.allResting(std::vector<int>{0, 9}, describe)); // something else, say a furnace
+    auto const never = [](int) { return false; };
+    CHECK(world.registry.allResting(std::vector<int>{0, 2, 3}, describe, never));
+    CHECK(!world.registry.allResting(std::vector<int>{0, 1}, describe, never)); // not baked
+    CHECK(!world.registry.allResting(std::vector<int>{0, 9}, describe, never)); // something else, say a furnace
+    CHECK(world.registry.allResting(std::vector<int>{0, 1}, describe, [](int i) { return i == 1; })); // an idle piston
     // At rest on screen counts as in use, however long nobody asks for it.
     world.registry.sweep(world.registry.settings.forgetMs + 1);
     CHECK(world.registry.counts().tracked == 3);

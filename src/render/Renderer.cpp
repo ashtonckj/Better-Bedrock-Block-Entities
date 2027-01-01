@@ -39,6 +39,7 @@
 #include "mc/world/level/Level.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/actor/ChestBlockActor.h"
+#include "mc/world/level/block/actor/PistonBlockActor.h"
 #include "mc/world/level/block/actor/component/IVanillaRenderBlockActorComponent.h"
 #include "mc/world/level/block/actor/component/IVanillaTickBlockActorComponent.h"
 #include "mc/world/level/chunk/LevelChunk.h"
@@ -70,7 +71,7 @@ std::atomic<unsigned> gBrokenKinds{0}; // bit n: the mesh data for ModelKind n d
 // Main thread only, summed up over a second for /bbbe status.
 struct Stats {
     unsigned     frames{}, ticks{};
-    std::size_t  resting{}, removed{}, drawn{}, shaded{};
+    std::size_t  resting{}, removed{}, drawn{}, shaded{}, pistons{};
     std::int64_t queueNs{}, filterNs{}, drawNs{}, tickNs{};
 };
 Stats           gStats, gLastSecond;
@@ -271,9 +272,12 @@ public:
                 column           = {chunk, list.data(), list.size(), sortByRest(list), false};
                 column.tickData  = ticking.data();
                 column.tickSize  = ticking.size();
-                column.ticksIdle = gRegistry.allResting(ticking, [](auto const& entry) {
-                    return restOf(entry.mComponent->getBlockActor());
-                });
+                column.ticksIdle = gRegistry.allResting(
+                    ticking,
+                    [](auto const& entry) { return restOf(entry.mComponent->getBlockActor()); },
+                    // Most pistons of a large wall are never seen, and so never become terrain.
+                    [](auto const& entry) { return isPistonIdle(entry.mComponent->getBlockActor()); }
+                );
             }
             if (column.awake < column.size) cut(list, column.awake);
         }
@@ -715,19 +719,20 @@ LL_TYPE_INSTANCE_HOOK(
 }
 
 // tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does
-// is settled by asking the world which chest is at the place either reading gives.
-ChestBlockActor* tickedChest(void* self, BlockSource& region) {
+// is settled by asking the world which block entity is at the place either reading gives.
+template <class T>
+T* tickedActor(void* self, BlockSource& region) {
     enum class Meaning { Unknown, Base, Whole };
     static Meaning meaning = Meaning::Unknown; // main thread
 
-    auto* const fromBase = static_cast<ChestBlockActor*>(static_cast<IVanillaTickBlockActorComponent*>(self));
-    auto* const whole    = static_cast<ChestBlockActor*>(self);
+    auto* const fromBase = static_cast<T*>(static_cast<IVanillaTickBlockActorComponent*>(self));
+    auto* const whole    = static_cast<T*>(self);
     if (meaning == Meaning::Unknown) {
-        auto const isChest = [&](ChestBlockActor* chest) {
-            return region.getBlockEntity(chest->mPosition.get()) == static_cast<BlockActor*>(chest);
+        auto const isThere = [&](T* actor) {
+            return region.getBlockEntity(actor->mPosition.get()) == static_cast<BlockActor*>(actor);
         };
-        if (isChest(fromBase)) meaning = Meaning::Base;
-        else if (isChest(whole)) meaning = Meaning::Whole;
+        if (isThere(fromBase)) meaning = Meaning::Base;
+        else if (isThere(whole)) meaning = Meaning::Whole;
         else return nullptr;
     }
     return meaning == Meaning::Base ? fromBase : whole;
@@ -744,7 +749,7 @@ LL_TYPE_INSTANCE_HOOK(
     BlockSource& region
 ) {
     if (!onMainThread() || !active()) return origin(region);
-    auto* const chest = tickedChest(this, region);
+    auto* const chest = tickedActor<ChestBlockActor>(this, region);
     if (!chest) return origin(region);
     if (isLidMoving(*chest)) {
         // The only news of a lid that starts to move while the chest is among those at rest.
@@ -759,6 +764,27 @@ LL_TYPE_INSTANCE_HOOK(
     if (gConfig.skipIdleTicks && chest->mTickCount >= 20 && !chest->mDeferredPairLoad && !chest->mPairingChanged
         && ((gTicks + pos.x + pos.y * 5 + pos.z * 3) & 15) != 0)
         return;
+    origin(region);
+}
+
+// A piston at rest has nothing to do either. While any piston moves, OptiPiston does some work in the tick of every
+// other one, which for thousands of them takes most of a frame. This comes before its hook. Each still gets a turn now
+// and then, at a pace that differs from that of its chunk, as otherwise most would never have one.
+LL_TYPE_INSTANCE_HOOK(
+    PistonTickHook,
+    ll::memory::HookPriority::Highest,
+    PistonBlockActor,
+    &PistonBlockActor::$tick,
+    void,
+    BlockSource& region
+) {
+    if (!onMainThread() || !active()) return origin(region);
+    auto const* const piston = gConfig.skipIdleTicks ? tickedActor<PistonBlockActor>(this, region) : nullptr;
+    if (piston && isPistonIdle(*piston)) {
+        BlockPos const& pos = piston->mPosition.get();
+        if (((gTicks / 16 + pos.x + pos.y * 5 + pos.z * 3) & 15) != 0) return;
+    }
+    ++gStats.pistons;
     origin(region);
 }
 
@@ -911,6 +937,7 @@ using AllHooks = HookSet<
     NewBlockActorHook,
     PreRenderHook,
     ChestTickHook,
+    PistonTickHook,
     FrameHook,
     TickBlockActorsHook,
     BlockEventHook,
@@ -1022,7 +1049,8 @@ std::string statusText() {
         "Better Bedrock Block Entities: {}\n"
         "Seen: {}, baked: {}, not supported: {}, gave up: {}, rebuilds waiting: {}\n"
         "Per frame: {} at rest, {} left out, {} drawn the vanilla way, {} moving with terrain shade\n"
-        "Milliseconds per frame: collecting {:.2f}, filtering {:.2f}, drawing {:.2f}, ticking {:.2f}",
+        "Milliseconds per frame: collecting {:.2f}, filtering {:.2f}, drawing {:.2f}, ticking {:.2f}\n"
+        "Pistons updated per tick: {}",
         state,
         counts.tracked,
         counts.baked,
@@ -1036,7 +1064,8 @@ std::string statusText() {
         perFrame(gLastSecond.queueNs),
         perFrame(gLastSecond.filterNs),
         perFrame(gLastSecond.drawNs),
-        perFrame(gLastSecond.tickNs)
+        perFrame(gLastSecond.tickNs),
+        gLastSecond.pistons / std::max(gLastSecond.ticks, 1u)
     );
 }
 
