@@ -239,7 +239,21 @@ void testBedsBellsAndHeads() {
 
 void testSignsAndPots() {
     auto const standing = extentOf(sign(ModelKind::StandingSign, 0));
-    CHECK(near(standing.min.y, 0) && near(standing.min.x, 0) && near(standing.max.x, 1)); // on the ground, a block wide
+    // Measured in a recording of the vanilla sign; its foot is a little below the ground.
+    CHECK(standing.min.y < 0 && standing.min.y > -0.1f && std::abs(standing.max.y - 1) < 0.003f);
+
+    // The same sign by way of a matrix, as the game reports it.
+    auto      shape = sign(ModelKind::StandingSign, 90);
+    Placement west; // x of the model to z, z to x, y upside down
+    west.m[0][2] = 0.645f / 16, west.m[0][3] = 0.5f;
+    west.m[1][1] = -0.645f / 16, west.m[1][3] = 0.4367f;
+    west.m[2][0] = -0.645f / 16, west.m[2][3] = 0.5f;
+    auto const computed = extentOf(shape);
+    shape.placement     = west;
+    auto const placed   = extentOf(shape);
+    for (int axis = 0; axis < 3; ++axis)
+        CHECK(near(placed.min[axis], computed.min[axis]) && near(placed.max[axis], computed.max[axis]));
+    CHECK(isMoved(shape, 0) && near(movedDirection(shape, 0, {0, 1, 0}).y, 1));
     for (int f = 0; f < 4; ++f) {
         auto const facing = static_cast<Horizontal>(f);
         auto const south  = chestRotation(facing).apply({0, 0, 1});
@@ -578,6 +592,28 @@ void testReconsiders() {
     CHECK(made == 2);
 }
 
+// Some blocks can only be baked once the game has drawn one of them.
+void testRetry() {
+    BakeRegistry registry;
+    int          actor{}, block{}, made{};
+    bool         measured = false;
+    auto const   visit    = [&](std::int64_t now) {
+        return registry.visit({&actor, {}, &block, nullptr, false, 0, measured}, now, [&] {
+            ++made;
+            std::vector<PartPtr> parts;
+            if (!measured) return parts;
+            parts.push_back(std::make_shared<Part>());
+            parts.back()->block = &block;
+            return parts;
+        });
+    };
+    CHECK(!visit(0) && !visit(1) && made == 1);
+    measured = true;
+    CHECK(!visit(2) && made == 2 && registry.takeRebuilds(8).size() == 1);
+    visit(3);
+    CHECK(made == 2);
+}
+
 // The color of a bed arrives after the bed itself.
 void testVariant() {
     World      world;
@@ -764,6 +800,7 @@ int main(int argc, char** argv) {
     testSignsAndPots();
     testShulkerHasNoOverlap();
     testVariant();
+    testRetry();
     testLifecycle();
     testSingleBecomesDouble();
     testScreenReports();

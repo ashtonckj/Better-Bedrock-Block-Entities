@@ -3,7 +3,7 @@
 #include "core/BakeRegistry.h"
 #include "mod/BetterBlockEntities.h"
 #include "render/Emitter.h"
-#include "render/SignBoard.h"
+#include "render/ModelWatch.h"
 #include "render/Subject.h"
 
 #include "ll/api/io/Logger.h"
@@ -15,7 +15,11 @@
 #include "mc/client/renderer/Tessellator.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/block/BlockTessellator.h"
+#include "mc/client/renderer/blockactor/BlockActorRenderData.h"
 #include "mc/client/renderer/blockactor/BlockActorRenderDispatcher.h"
+#include "mc/client/renderer/blockactor/HangingSignRenderer.h"
+#include "mc/client/renderer/blockactor/SignRenderer.h"
+#include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
 #include "mc/client/renderer/chunks/RenderChunkBuilder.h"
 #include "mc/client/renderer/chunks/RenderChunkCoordinator.h"
 #include "mc/client/renderer/chunks/RenderChunkGeometry.h"
@@ -26,11 +30,13 @@
 #include "mc/deps/minecraft_renderer/framebuilder/dragon/RenderMetadata.h"
 #include "mc/deps/minecraft_renderer/renderer/MaterialPtr.h"
 #include "mc/deps/minecraft_renderer/resources/ClientTexture.h"
+#include "mc/deps/nbt/CompoundTag.h"
 #include "mc/network/packet/BlockActorDataPacket.h"
 #include "mc/network/packet/BlockEventPacket.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/block/Block.h"
+#include "mc/world/level/block/actor/BannerBlockActor.h"
 #include "mc/world/level/block/actor/ChestBlockActor.h"
 #include "mc/world/level/block/actor/component/IVanillaRenderBlockActorComponent.h"
 #include "mc/world/level/block/actor/component/IVanillaTickBlockActorComponent.h"
@@ -125,6 +131,7 @@ std::vector<core::PartPtr> workingParts(BlockSource& region, BlockActor& actor, 
 bool visit(BlockSource& region, Subject const& subject, Block const& block) {
     auto state  = subject.state;
     state.block = &block;
+    state.retry = isReadyToBake(*subject.actor, block);
     return gRegistry.visit(state, nowMs(), [&] { return workingParts(region, *subject.actor, block); });
 }
 
@@ -451,6 +458,49 @@ LL_TYPE_INSTANCE_HOOK(
     });
 }
 
+// ---- main thread: the game's own renderers ----
+
+LL_TYPE_INSTANCE_HOOK(
+    SignRenderHook,
+    ll::memory::HookPriority::Normal,
+    SignRenderer,
+    &SignRenderer::$render,
+    void,
+    BaseActorRenderContext& context,
+    BlockActorRenderData&   data
+) {
+    Measurement const measurement(mSignModel.get(), context, data);
+    origin(context, data);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    HangingSignRenderHook,
+    ll::memory::HookPriority::Normal,
+    HangingSignRenderer,
+    &HangingSignRenderer::$render,
+    void,
+    BaseActorRenderContext& context,
+    BlockActorRenderData&   data
+) {
+    Measurement const measurement(mHangingSignModel.get(), context, data);
+    origin(context, data);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    HeadRenderHook,
+    ll::memory::HookPriority::Normal,
+    SkullBlockRenderer,
+    &SkullBlockRenderer::$render,
+    void,
+    BaseActorRenderContext& context,
+    BlockActorRenderData&   data
+) {
+    std::optional<Measurement> measurement;
+    if (auto* const model = modelToMeasure(data.entity.getBlockActor(), data.block))
+        measurement.emplace(*model, context, data);
+    origin(context, data);
+}
+
 // ---- main thread: collecting block entities ----
 
 int gQueueDepth = 0, gDrawDepth = 0, gTickDepth = 0;
@@ -598,6 +648,20 @@ LL_TYPE_INSTANCE_HOOK(
     origin(region);
 }
 
+// Banners are not supported yet. This collects what is needed for that: how the game numbers patterns and colors.
+void logBanner(core::Pos const& pos, std::string const& data) {
+    static int  logged = 0;
+    auto* const player = localPlayer();
+    auto* const actor =
+        player ? player->getDimensionBlockSource().getBlockEntity(BlockPos{pos.x, pos.y, pos.z}) : nullptr;
+    if (!actor || actor->mType != BlockActorType::Banner || ++logged > 40) return;
+    auto const& banner = static_cast<BannerBlockActor const&>(*actor);
+    std::string ids;
+    for (std::size_t i = 0; i < banner.mPatterns->size() && i < banner.mColors->size(); ++i)
+        ids += fmt::format(" {}:{}", banner.mPatterns.get()[i], banner.mColors.get()[i]);
+    logger().info("Banner base {} patterns{} data {}", static_cast<int>(banner.mBaseColor), ids, data);
+}
+
 // The server tells clients with these packets that a lid moves, a bell rings or a head is powered. It is the earliest
 // moment to wake up the chunk; without it that would wait for the next turn, which is also what happens if it is
 // missed.
@@ -629,9 +693,15 @@ LL_TYPE_INSTANCE_HOOK(
     std::shared_ptr<BlockActorDataPacket> packet
 ) {
     std::optional<core::Pos> pos;
-    if (packet) pos = toCore(packet->mPos.get());
+    std::string              banner;
+    if (packet) {
+        pos = toCore(packet->mPos.get());
+        if (packet->mData->contains("Patterns")) banner = packet->mData->toSnbt(SnbtFormat::Minimize);
+    }
     origin(source, std::move(packet));
-    if (pos && onMainThread()) touchColumn(*pos);
+    if (!pos || !onMainThread()) return;
+    touchColumn(*pos);
+    if (!banner.empty()) logBanner(*pos, banner);
 }
 
 // tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does
@@ -831,6 +901,9 @@ using AllHooks = HookSet<
     BlockActorDataHook,
     DrawCameraHook,
     DrawPlayerHook,
+    SignRenderHook,
+    HangingSignRenderHook,
+    HeadRenderHook,
     RenderBlockActorHook,
     RenderBlockActorAtHook,
     QueueCameraHook,
@@ -910,6 +983,7 @@ void tick() {
 
 void reset() {
     gRegistry.clear();
+    forgetPlacements();
     gColumns.clear();
     gNewLater.clear();
     {

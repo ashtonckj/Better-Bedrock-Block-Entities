@@ -19,12 +19,11 @@ is shared with that mod.
 | Copper chests, all oxidation stages, waxed or not | Yes                |
 | Ender chest                                       | Yes                |
 | Shulker boxes, all colors and directions          | Yes                |
-| Beds, all colors                                  | Yes                |
 | Bells                                             | Yes                |
 | Heads and skulls of all kinds                     | Yes                |
 | Signs and hanging signs, with text                | Yes                |
 | Decorated pots with their designs                 | Yes                |
-| Banners, copper golem statues, ...                | Not yet, vanilla   |
+| Beds, banners, copper golem statues, ...          | Not yet, vanilla   |
 
 ## Requirements
 
@@ -63,7 +62,7 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `chests`          | `true`  | Normal, trapped and copper chests                                                     |
 | `enderChests`     | `true`  | Ender chests                                                                          |
 | `shulkerBoxes`    | `true`  | Shulker boxes                                                                         |
-| `beds`            | `true`  | Beds                                                                                  |
+| `beds`            | `true`  | No effect yet                                                                         |
 | `bells`           | `true`  | Bells                                                                                 |
 | `heads`           | `true`  | Heads and skulls of all kinds                                                         |
 | `signs`           | `true`  | Signs and hanging signs; text is still drawn by the game                              |
@@ -116,6 +115,8 @@ xmake run core-tests
 - `src/render/Subject` knows the block types: their textures, their models and when they move.
 - `src/render/Renderer` hooks the chunk mesher, the block entity dispatcher and the camera's block entity queues, from
   which it removes containers at rest.
+- `src/render/ModelWatch` takes part in the game's own drawing: it notes where the game puts the first sign of every
+  kind, so that all others can be built exactly there, and hides the board when only the text is left to draw.
 - `src/render/Emitter` lets the game tessellate a box and replaces its texture coordinates.
 - `resource_packs` adds the vanilla container textures to the terrain atlas by path, so texture packs keep working.
 

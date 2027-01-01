@@ -60,6 +60,7 @@ struct ActorState {
     void const*   paired{};
     bool          animating{};
     std::uint64_t variant{}; // everything else its look depends on, such as a color
+    bool          retry{};   // if it had no parts so far, something may have changed about that
 };
 
 struct RebuildRequest {
@@ -97,7 +98,7 @@ public:
         std::lock_guard const guard(mRecordMutex);
         auto                  it = mRecords.find(state.actor);
         if (it == mRecords.end() || !it->second.matches(state)
-            || (it->second.parts.empty() && now - it->second.createdAt >= settings.reconsiderMs)) {
+            || (it->second.parts.empty() && (state.retry || now - it->second.createdAt >= settings.reconsiderMs))) {
             if (it != mRecords.end()) retire(it->second);
             Record record;
             record.pos       = state.pos;

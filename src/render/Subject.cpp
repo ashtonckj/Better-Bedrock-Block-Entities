@@ -2,17 +2,19 @@
 
 #include "mod/BetterBlockEntities.h"
 #include "render/GameRenderers.h"
-#include "render/SignBoard.h"
+#include "render/ModelWatch.h"
 
 #include "ll/api/io/Logger.h"
 #include "mc/client/model/geom/Cube.h"
 #include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/BedModel.h"
 #include "mc/client/model/models/BellModel.h"
+#include "mc/client/model/models/SkeletonHeadModel.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/blockactor/BedRenderer.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
+#include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
 #include "mc/client/renderer/texture/TextureUVCoordinateSet.h"
 #include "mc/deps/core/resource/ResourceLocation.h"
 #include "mc/world/level/BlockSource.h"
@@ -155,6 +157,47 @@ differentBoxes(std::initializer_list<ModelPart const*> parts, std::initializer_l
     return found;
 }
 
+// Everything the game tells about the boxes of a model, for the log.
+void logBoxes(char const* what, std::initializer_list<ModelPart const*> parts) {
+    static std::unordered_set<std::string> logged;
+    if (!logged.emplace(what).second) return;
+    int index = 0;
+    for (auto const* part : parts) {
+        auto const &pos = part->mPos.get(), &rot = part->mRot.get();
+        for (auto const& cube : part->mCubes.get()) {
+            auto const& o    = cube.mOrigin.get();
+            auto const& s    = cube.mSize.get();
+            std::string text = fmt::format(
+                "Model {} part {} at {} {} {} turned {} {} {}: box {} {} {} size {} {} {} mirrored {}, uv",
+                what,
+                index,
+                pos.x,
+                pos.y,
+                pos.z,
+                rot.x,
+                rot.y,
+                rot.z,
+                o.x,
+                o.y,
+                o.z,
+                s.x,
+                s.y,
+                s.z,
+                static_cast<bool>(cube.mMirrored)
+            );
+            for (auto const& face : cube.mFaceData.get())
+                text += fmt::format(" [{} {} {} {}]", face.mUV->x, face.mUV->y, face.mUVSize->x, face.mUVSize->y);
+            logger().info(
+                "{} offset {} {}",
+                text,
+                static_cast<int>(part->mTexOffs->x),
+                static_cast<int>(part->mTexOffs->y)
+            );
+        }
+        ++index;
+    }
+}
+
 // ---- parts ----
 
 // The mesher has to put the block into some layer that uses the terrain atlas.
@@ -227,8 +270,13 @@ std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
                 &model.mLeg3.get()
     },
             {{16, 32, 6}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}}
-        ))
+        )) {
+        logBoxes(
+            "bed",
+            {&model.mBody.get(), &model.mLeg0.get(), &model.mLeg1.get(), &model.mLeg2.get(), &model.mLeg3.get()}
+        );
         return refuse("the bed model of this game version is different:" + *boxes);
+    }
     auto const direction = block.getState<int>(VanillaStates::Direction());
     auto const isHead    = block.getState<bool>(VanillaStates::HeadPieceBit());
     if (!direction || *direction < 0 || *direction > 3 || !isHead) return refuse("bed without a direction");
@@ -274,14 +322,35 @@ constexpr HeadType HeadTypes[]{
     {"minecraft:piglin_head",           SkullBlock::SkullType::Piglin,   ModelKind::PiglinHead, "bbbe_head_piglin"         },
 };
 
-std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
+HeadType const* headTypeOf(SkullBlockActor const& actor, Block const& block) {
     auto const& name = block.getTypeName();
     auto const* type = std::find_if(std::begin(HeadTypes), std::end(HeadTypes), [&](HeadType const& t) {
         return t.block == name || (name == "minecraft:skull" && t.type == actor.mSkullType);
     });
-    if (type == std::end(HeadTypes)) return refuse("unknown head " + name);
-    auto const facing = block.getState<int>(VanillaStates::FacingDirection());
-    if (!facing || *facing < 1 || *facing > 5) return refuse("head without a direction: " + name);
+    return type != std::end(HeadTypes) ? type : nullptr;
+}
+
+// 1 on the floor, 2 to 5 on a wall. Other values can be set with /fill, and then the game puts the head somewhere as
+// well. Which wall that is shows in its position; nullopt as long as that is not measured.
+std::optional<int> headFacing(HeadType const& type, Block const& block) {
+    int const facing = block.getState<int>(VanillaStates::FacingDirection()).value_or(0);
+    if (facing >= 1 && facing <= 5) return facing;
+    constexpr int Fallback = 5;
+    if (type.kind != ModelKind::MobHead && type.kind != ModelKind::PlayerHead) return Fallback;
+    auto const* placement = placementOf(block);
+    if (!placement) return placementState(block) == Measured::NotYet ? std::nullopt : std::optional{Fallback};
+    float const x = placement->m[0][3], z = placement->m[2][3];
+    if (z > 0.6f) return 2;
+    if (z < 0.4f) return 3;
+    if (x > 0.6f) return 4;
+    return x < 0.4f ? 5 : 1;
+}
+
+std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
+    auto const* type = headTypeOf(actor, block);
+    if (!type) return refuse("unknown head " + block.getTypeName());
+    auto const facing = headFacing(*type, block);
+    if (!facing) return {};
     auto const atlas = atlasRect(type->texture);
     if (!atlas) return {};
 
@@ -317,6 +386,8 @@ bool hasText(SignBlockActor const& sign) {
 
 std::vector<PartPtr> signParts(SignBlockActor& actor, Block const& block) {
     if (hasText(actor) && !canHideBoards()) return {};
+    // The game draws the first one of every kind; see isReadyToBake().
+    if (placementState(block) == Measured::NotYet) return {};
     constexpr std::string_view Prefix = "minecraft:";
     std::string_view           name   = block.getTypeName();
     if (name.starts_with(Prefix)) name.remove_prefix(Prefix.size());
@@ -332,8 +403,9 @@ std::vector<PartPtr> signParts(SignBlockActor& actor, Block const& block) {
     std::string texture;
     ModelKind   kind{};
     float       degrees{};
-    int const   turn   = block.getState<int>(VanillaStates::StandingRotation()).value_or(0);
-    auto const  facing = wallFacing(block);
+    int const   turn = block.getState<int>(VanillaStates::StandingRotation()).value_or(0);
+    // What the game does with a direction that makes no sense is part of what was measured.
+    auto const facing = wallFacing(block).value_or(core::Horizontal::South);
     if (auto const hangingWood = woodBefore("hanging_sign")) {
         texture             = "bbbe_hanging_sign_" + *hangingWood;
         bool const hanging  = block.getState<bool>(VanillaStates::HangingBit()).value_or(false);
@@ -342,25 +414,25 @@ std::vector<PartPtr> signParts(SignBlockActor& actor, Block const& block) {
             kind    = ModelKind::AttachedHangingSign;
             degrees = static_cast<float>(turn) * 22.5f;
         } else {
-            if (!facing) return refuse("hanging sign without a direction");
             kind    = hanging ? ModelKind::CeilingHangingSign : ModelKind::WallHangingSign;
-            degrees = core::degreesOf(*facing);
+            degrees = core::degreesOf(facing);
         }
     } else if (auto const standingWood = woodBefore("standing_sign")) {
         texture = "bbbe_sign_" + *standingWood;
         kind    = ModelKind::StandingSign;
         degrees = static_cast<float>(turn) * 22.5f;
     } else if (auto const wallWood = woodBefore("wall_sign")) {
-        if (!facing) return refuse("wall sign without a direction");
         texture = "bbbe_sign_" + *wallWood;
         kind    = ModelKind::WallSign;
-        degrees = core::degreesOf(*facing);
+        degrees = core::degreesOf(facing);
     } else {
         return refuse("unknown sign " + block.getTypeName());
     }
     auto const atlas = atlasRect(texture);
     if (!atlas) return {};
-    return {makePart(block, toCore(actor.mPosition.get()), core::sign(kind, degrees), *atlas)};
+    auto shape = core::sign(kind, degrees);
+    if (auto const* placement = placementOf(block)) shape.placement = *placement;
+    return {makePart(block, toCore(actor.mPosition.get()), shape, *atlas)};
 }
 
 // ---- decorated pots ----
@@ -391,7 +463,31 @@ std::vector<PartPtr> potParts(DecoratedPotBlockActor& actor, Block const& block)
     return {part};
 }
 
+// The game's model of a head, if it is one that can be measured.
+Model* mobHeadModel(SkullBlockActor const& actor, Block const& block) {
+    auto const* type     = headTypeOf(actor, block);
+    auto*       renderer = rendererFor<SkullBlockRenderer>(BlockActorRendererId::Skull);
+    if (!type || !renderer || (type->kind != ModelKind::MobHead && type->kind != ModelKind::PlayerHead)) return nullptr;
+    return renderer->mSkullGeometry.get()[static_cast<std::size_t>(type->type)].get();
+}
+
 } // namespace
+
+bool isReadyToBake(BlockActor const& actor, Block const& block) {
+    switch (actor.mType) {
+    case BlockActorType::Sign:
+    case BlockActorType::HangingSign:
+    case BlockActorType::Skull:
+        return placementState(block) != Measured::NotYet;
+    default:
+        return false;
+    }
+}
+
+Model* modelToMeasure(BlockActor const& actor, Block const& block) {
+    if (actor.mType != BlockActorType::Skull) return nullptr;
+    return mobHeadModel(static_cast<SkullBlockActor const&>(actor), block);
+}
 
 void configureSubjects(Config const& config) { gConfig = config; }
 

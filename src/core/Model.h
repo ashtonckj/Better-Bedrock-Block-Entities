@@ -79,13 +79,22 @@ struct Rotation {
 // Which half of the pair `self` is (0 or 1), or nullopt if the two blocks do not form a pair for this facing.
 [[nodiscard]] std::optional<int> halfOf(Pos const& self, Pos const& other, Horizontal facing);
 
+// Maps a point of a model, in its pixels, to block space: the last column is where the origin of the model goes.
+struct Placement {
+    float m[3][4]{};
+
+    [[nodiscard]] Vec3f point(Vec3f const& p) const;
+    [[nodiscard]] Vec3f direction(Vec3f const& d) const; // normalized
+};
+
 // What one block contributes to the terrain mesh.
 struct Shape {
-    ModelKind kind{ModelKind::SingleChest};
-    int       half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
-    Rotation  rotation{};
-    Vec3f     offset{};             // moves the model, in blocks
-    float     yawSin{0}, yawCos{1}; // turns the finished model around the vertical axis of the block
+    ModelKind                kind{ModelKind::SingleChest};
+    int                      half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
+    Rotation                 rotation{};
+    Vec3f                    offset{};             // moves the model, in blocks
+    float                    yawSin{0}, yawCos{1}; // turns the finished model around the vertical axis of the block
+    std::optional<Placement> placement{}; // overrides all of the above, except that it still has to be about right
 };
 
 // A head facing north, turned clockwise as seen from above.

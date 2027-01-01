@@ -189,6 +189,7 @@ constexpr Model PiglinHead{
 // ---- signs ----
 
 constexpr Vec3f SignCentre{0, 0, 0};
+constexpr float SignScale = 0.645f; // measured in a recording, the top of a standing sign is at 1
 
 constexpr Cuboid without(Cuboid cuboid, std::uint8_t hidden) {
     cuboid.hidden = hidden;
@@ -202,7 +203,7 @@ constexpr Model StandingSign{
     2,
     {64, 32},
     -1,
-    2.0f / 3,
+    SignScale,
     SignCentre,
 };
 
@@ -211,7 +212,7 @@ constexpr Model WallSign{
     1,
     {64, 32},
     -1,
-    2.0f / 3,
+    SignScale,
     SignCentre
 };
 
@@ -479,8 +480,10 @@ bool needsStandIn(Cuboid const& c, Box const& box) {
 
 // The final place of a model point.
 Vec3f place(Shape const& shape, Cuboid const& c, Vec3f const& model) {
-    auto const t = tiltedDirection(c, {model.x - c.pivot.x, model.y - c.pivot.y, model.z - c.pivot.z});
-    auto const b = toBlock(shape, {t.x + c.pivot.x, t.y + c.pivot.y, t.z + c.pivot.z});
+    auto const  t = tiltedDirection(c, {model.x - c.pivot.x, model.y - c.pivot.y, model.z - c.pivot.z});
+    Vec3f const m{t.x + c.pivot.x, t.y + c.pivot.y, t.z + c.pivot.z};
+    if (shape.placement) return shape.placement->point(m);
+    auto const b = toBlock(shape, m);
     auto const p = yawed(shape, {b.x - 0.5f, b.y, b.z - 0.5f});
     return {p.x + 0.5f, p.y, p.z + 0.5f};
 }
@@ -516,6 +519,19 @@ Vec2f texel(Cuboid const& c, ModelFace face, Vec3f const& p) {
 }
 
 } // namespace
+
+Vec3f Placement::point(Vec3f const& p) const {
+    Vec3f out;
+    for (int r = 0; r < 3; ++r) out[r] = m[r][0] * p.x + m[r][1] * p.y + m[r][2] * p.z + m[r][3];
+    return out;
+}
+
+Vec3f Placement::direction(Vec3f const& d) const {
+    Vec3f out;
+    for (int r = 0; r < 3; ++r) out[r] = m[r][0] * d.x + m[r][1] * d.y + m[r][2] * d.z;
+    float const length = std::sqrt(out.x * out.x + out.y * out.y + out.z * out.z);
+    return {out.x / length, out.y / length, out.z / length};
+}
 
 Vec3f Rotation::apply(Vec3f const& v) const {
     Vec3f out;
@@ -622,6 +638,7 @@ float degreesOf(Horizontal facing) { return static_cast<float>(facing) * 90; }
 
 Shape sign(ModelKind kind, float degrees) {
     Shape shape{kind, 0, chestRotation(Horizontal::South)};
+    if (kind == ModelKind::StandingSign) shape.offset = {0, -0.0633f, 0};
     if (kind == ModelKind::WallSign) shape.offset = {0, -0.3125f, -0.4375f};
     float const radians = degrees * 3.14159265f / 180;
     shape.yawSin        = std::sin(radians);
@@ -659,13 +676,15 @@ bool isMoved(Shape const& shape, int cuboid) {
     if (cuboid < 0 || cuboid >= model.count) return false;
     auto const piece = pieceOf(shape, model.cuboids[cuboid]);
     return piece
-        && (shape.yawSin != 0 || shape.yawCos != 1 || needsStandIn(model.cuboids[cuboid], boxOf(shape, *piece)));
+        && (shape.placement || shape.yawSin != 0 || shape.yawCos != 1
+            || needsStandIn(model.cuboids[cuboid], boxOf(shape, *piece)));
 }
 
 Vec3f movedDirection(Shape const& shape, int cuboid, Vec3f const& direction) {
     auto const inModel = shape.rotation.applyInverse(direction);
     // Model space has y and z the other way round.
     auto const t = tiltedDirection(modelOf(shape.kind).cuboids[cuboid], {inModel.x, -inModel.y, -inModel.z});
+    if (shape.placement) return shape.placement->direction(t);
     return yawed(shape, shape.rotation.apply({t.x, -t.y, -t.z}));
 }
 

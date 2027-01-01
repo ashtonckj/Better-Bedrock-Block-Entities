@@ -10,6 +10,7 @@ class Block;
 class BlockActor;
 class BlockSource;
 class ChestBlockActor;
+class Model;
 
 namespace bbbe::render {
 
@@ -34,6 +35,12 @@ void configureSubjects(Config const& config);
 
 // Empty if this one has to stay vanilla.
 [[nodiscard]] std::vector<core::PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block const& block);
+
+// Some blocks are measured when the game draws them, and have no parts before that. True once this is settled.
+[[nodiscard]] bool isReadyToBake(BlockActor const& actor, Block const& block);
+
+// The model whose drawing tells where the game puts a head, or nullptr.
+[[nodiscard]] Model* modelToMeasure(BlockActor const& actor, Block const& block);
 
 // The terrain atlas was rebuilt, so every texture may have moved.
 void forgetTextures();
