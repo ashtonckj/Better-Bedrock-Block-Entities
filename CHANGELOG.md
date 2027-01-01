@@ -18,8 +18,7 @@ First release, for Minecraft Bedrock 1.26.60 with the LeviLamina 26.60 client.
   - Banners with their patterns; baked ones do not wave
   - Copper golem statues in all poses and oxidation stages
   - Pistons and sticky pistons, pulled in or stretched out; moving ones are left to the game or to OptiPiston
-- Lids, bells, pots and heads that move are shaded like terrain, with the materials of Vibrant Visuals; `/bbbe shade
-  vanilla` goes back to the look of the game
+- Lids, bells, pots and heads that move keep the shade of the terrain
 - Block entities at rest skip most of their client-side updates
 - `/bbbe on`, `/bbbe off` and `/bbbe status`
-- A switch for every kind of block in `config.json`
+- `/bbbe config` switches every kind of block on or off in the game

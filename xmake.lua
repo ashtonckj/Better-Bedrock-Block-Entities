@@ -13,7 +13,8 @@ option("target_type")
 option_end()
 
 -- The hooks are tied to one Minecraft release line. Another one can be tried with --levilamina_version=26.70.0, which is
--- what the compatibility workflow does. That it compiles does not mean that it works: see "Other game versions" in README.
+-- what the compatibility workflow does. If that compiles, it still has to be tried in the game. Look at lightTextureOf and
+-- Capabilities in MovingParts.cpp and the sizes of the models in Model.cpp first, as headers do not tell all about them.
 option("levilamina_version")
     set_default("26.60.*")
     set_showmenu(true)

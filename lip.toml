@@ -4,7 +4,7 @@ version = "0.1.0"
 
 [info]
 name = "Better Bedrock Block Entities"
-description = "More FPS around chests, signs, beds, pistons and other block entities, by making them part of the terrain while they rest."
+description = "More FPS around chests, signs, beds, pistons and other block entities"
 tags = ["optimization"]
 logo = "https://raw.githubusercontent.com/ashtonckj/Better-Bedrock-Block-Entities/main/assets/icon.png"
 

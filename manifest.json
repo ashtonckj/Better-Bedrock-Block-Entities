@@ -2,6 +2,7 @@
     "name": "${modName}",
     "entry": "${modFile}",
     "version": "${modVersion}",
+    "author": "ashtonckj",
     "type": "native",
     "platform": "${modPlatform}"
 }
