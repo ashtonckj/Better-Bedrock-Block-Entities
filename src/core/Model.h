@@ -137,6 +137,9 @@ struct Shape {
     std::optional<Placement>    placement{}; // overrides all of the above, except that it still has to be about right
 };
 
+// One between two posts on the floor is lower than those that hang from a ceiling or from walls.
+[[nodiscard]] Shape bell(bool standing);
+
 // A head facing north, turned clockwise as seen from above.
 [[nodiscard]] Shape floorHead(ModelKind kind, float degrees);
 [[nodiscard]] Shape wallHead(ModelKind kind, Horizontal facing);

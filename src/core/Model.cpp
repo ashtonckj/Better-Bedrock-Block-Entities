@@ -982,6 +982,12 @@ Shape golem(ModelKind kind, Horizontal facing) {
     return shape;
 }
 
+Shape bell(bool standing) {
+    Shape shape{ModelKind::Bell, 0, bellRotation()};
+    if (!standing) shape.offset.y = 0.186f; // the game draws them at 1.5 instead of 1.314
+    return shape;
+}
+
 Shape piston(ModelKind kind, Face facing) { return {kind, 0, pistonRotation(facing)}; }
 
 Shape turned(Shape shape, Vec3f pivot, Vec3f radians) {
@@ -1032,7 +1038,8 @@ Shape ringing(Shape bell, Horizontal direction, float ticks) {
         radians.z = -swing;
         break;
     }
-    return turned(std::move(bell), {0.5f, 0.75f, 0.5f}, radians);
+    float const pivot = 0.75f + bell.offset.y;
+    return turned(std::move(bell), {0.5f, pivot, 0.5f}, radians);
 }
 
 Shape wobbling(Shape pot, bool success, float progress) {

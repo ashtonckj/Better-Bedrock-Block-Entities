@@ -247,6 +247,11 @@ void testBedsBellsAndHeads() {
     // Measured in a screenshot of the vanilla bell: the beam it hangs from is at 10 to 12.
     CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 0).max.y, 10.0f / 16));
     CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 1).min.y, 1.0f / 16));
+    // The posts of all other bells end at 13, and the bell has to reach them.
+    CHECK(near(bounds(bell(true), 0).max.y, 10.0f / 16));
+    CHECK(std::abs(bounds(bell(false), 0).max.y - 13.0f / 16) < 0.002f);
+    auto const hanging = extentOf(bell(false)), swinging = extentOf(ringing(bell(false), Horizontal::East, 0));
+    for (int axis = 0; axis < 3; ++axis) CHECK(near(hanging.max[axis], swinging.max[axis]));
 }
 
 void testSignsAndPots() {

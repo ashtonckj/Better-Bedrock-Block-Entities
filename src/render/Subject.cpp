@@ -251,6 +251,14 @@ std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
     return {makePart(block, toCore(actor.mPosition.get()), {ModelKind::Bed, *isHead ? 0 : 1, rotation}, *atlas)};
 }
 
+// 0 is a bell between two posts on the floor. Mods cannot link VanillaStates::Attachment().
+bool isStandingBell(Block const& block) {
+    for (auto const& [id, state] : *block.mBlockType->mStates)
+        if (state.mState.get()->mName->getString() == "attachment") return block.getState<int>(id).value_or(0) == 0;
+    refuse("bell without an attachment state");
+    return true;
+}
+
 std::vector<PartPtr> bellParts(BellBlockActor& actor, Block const& block) {
     if (auto const* renderer = rendererFor<BellBlockActorRenderer>(BlockActorRendererId::Bell)) {
         auto const& model = renderer->mBell.get();
@@ -265,7 +273,7 @@ std::vector<PartPtr> bellParts(BellBlockActor& actor, Block const& block) {
     }
     auto const atlas = atlasRect("bbbe_bell");
     if (!atlas) return {};
-    return {makePart(block, toCore(actor.mPosition.get()), {ModelKind::Bell, 0, core::bellRotation()}, *atlas)};
+    return {makePart(block, toCore(actor.mPosition.get()), core::bell(isStandingBell(block)), *atlas)};
 }
 
 struct HeadType {
