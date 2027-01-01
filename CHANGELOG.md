@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Bells hung three pixels too high, and signs were a little too large and too high
+- Bells swung towards the side they were hit from and jumped back at the end
 - Signs, hanging signs and heads stayed vanilla if `/fill` gave them a direction that does not exist
 - The turn of a head and the designs of a pot could stay wrong if they arrived after the block
 - Z-fighting on the sides of shulker boxes

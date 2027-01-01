@@ -368,9 +368,12 @@ void testMotion() {
     auto const  still = extentOf(bell), before = extentOf(ringing(bell, Horizontal::East, 0));
     for (int axis = 0; axis < 3; ++axis) CHECK(near(still.min[axis], before.min[axis]));
     auto const hit = extentOf(ringing(bell, Horizontal::East, 4));
-    CHECK(near(extentOf(ringing(bell, Horizontal::East, 49.9f)).max.x, still.max.x)); // no jump at the end
-    CHECK(hit.max.x > still.max.x + 0.05f && near(hit.min.z, still.min.z));
-    CHECK(extentOf(ringing(bell, Horizontal::South, 4)).max.z > still.max.z + 0.05f);
+    CHECK(near(extentOf(ringing(bell, Horizontal::East, 29.9f)).max.x, still.max.x)); // no jump at the end
+    // Away from the side that was hit.
+    CHECK(hit.min.x < still.min.x - 0.05f && near(hit.min.z, still.min.z));
+    CHECK(extentOf(ringing(bell, Horizontal::West, 4)).max.x > still.max.x + 0.05f);
+    CHECK(extentOf(ringing(bell, Horizontal::South, 4)).min.z < still.min.z - 0.05f);
+    CHECK(extentOf(ringing(bell, Horizontal::North, 4)).max.z > still.max.z + 0.05f);
     auto const pot = decoratedPot(Horizontal::South);
     CHECK(near(extentOf(wobbling(pot, true, 1)).max.y, extentOf(pot).max.y));
     CHECK(extentOf(wobbling(pot, false, 0.15f)).max.x > extentOf(pot).max.x + 0.01f);

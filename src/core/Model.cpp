@@ -1014,22 +1014,22 @@ Shape turned(Shape shape, Vec3f pivot, Vec3f radians) {
 }
 
 Shape ringing(Shape bell, Horizontal direction, float ticks) {
-    // The game stops a bell after 50 ticks wherever it is. Here the last swings fade, so it does not jump into place.
-    float const fade  = std::clamp((50 - ticks) / 15, 0.0f, 1.0f);
+    // The game stops a bell wherever it is, after about 30 ticks. Here it comes to rest by then, so nothing jumps.
+    float const fade  = std::clamp((30 - ticks) / 12, 0.0f, 1.0f);
     float const swing = std::sin(ticks / Pi) / (4 + ticks / 3) * fade;
     Vec3f       radians;
-    switch (direction) {
+    switch (direction) { // the side that was hit, from which the bell swings away first
     case Horizontal::South:
-        radians.x = -swing;
-        break;
-    case Horizontal::North:
         radians.x = swing;
         break;
+    case Horizontal::North:
+        radians.x = -swing;
+        break;
     case Horizontal::West:
-        radians.z = -swing;
+        radians.z = swing;
         break;
     case Horizontal::East:
-        radians.z = swing;
+        radians.z = -swing;
         break;
     }
     return turned(std::move(bell), {0.5f, 0.75f, 0.5f}, radians);

@@ -80,7 +80,11 @@ void apply(BlockTessellator& blocks, TerrainSettings const& settings) {
     blocks.mApplyAmbientOcclusion   = settings.ambientOcclusion;
     blocks.mBakedLighting           = settings.light;
     blocks.mRenderingLayer          = settings.layer;
-    std::memcpy(&blocks.mLightingModelCapabilities, settings.lighting.data(), settings.lighting.size());
+    std::memcpy(
+        static_cast<void*>(&blocks.mLightingModelCapabilities),
+        settings.lighting.data(),
+        settings.lighting.size()
+    );
 }
 
 // Lets the tessellator of the game's renderer for moving blocks work as if it built terrain.
@@ -198,18 +202,6 @@ bool drawLikeTerrain(
         auto const discarded =
             tessellator.end(Tessellator::UploadMode::Never, "bbbe", SupplementaryFieldAutoGenerationMode::None);
         return complete || fail("unexpected mesh data");
-    }
-    static bool reported = false;
-    if (!std::exchange(reported, true)) {
-        auto const& data = tessellator.mMeshData.get();
-        logger().info(
-            "Moving block entities: {} vertices, {} normals, {} materials, {} lights, fields {}",
-            data.mPositions->size(),
-            data.mNormals->size(),
-            data.mPBRTextureIndices->size(),
-            data.mTextureUVs[1]->size(),
-            static_cast<int>(fieldsFor(*settings))
-        );
     }
     // The same steps as in the game's renderer for moving blocks.
     std::array const textures{atlas, light};
