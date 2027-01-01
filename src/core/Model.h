@@ -33,7 +33,8 @@ struct Box {
     Vec3f min, max;
 };
 
-enum class ModelKind : std::uint8_t { SingleChest, DoubleChest, ShulkerBox, Bed, Bell, Head };
+enum class ModelKind : std::uint8_t { SingleChest, DoubleChest, ShulkerBox, Bed, Bell, MobHead, PlayerHead, DragonHead, PiglinHead };
+inline constexpr int ModelKindCount = 9;
 
 // Horizontal directions in the order of the game's Direction::Type.
 enum class Horizontal : std::uint8_t { South = 0, West = 1, North = 2, East = 3 };
@@ -69,32 +70,35 @@ struct Shape {
     int       half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
     Rotation  rotation{};
     Vec3f     offset{};               // moves the model, in blocks
-    float     yawSin{0}, yawCos{1};   // turns the finished model around the vertical axis of the block, see turned()
-
-    [[nodiscard]] bool isTurned() const { return yawSin != 0 || yawCos != 1; }
+    float     yawSin{0}, yawCos{1};   // turns the finished model around the vertical axis of the block
 };
 
 // A head facing north, turned clockwise as seen from above.
-[[nodiscard]] Shape floorHead(float degrees);
-[[nodiscard]] Shape wallHead(Horizontal facing);
-
-// Applies the yaw of a shape to a point in block space, or to a direction.
-[[nodiscard]] Vec3f turned(Shape const& shape, Vec3f const& point);
-[[nodiscard]] Vec3f turnedDirection(Shape const& shape, Vec3f const& direction);
+[[nodiscard]] Shape floorHead(ModelKind kind, float degrees);
+[[nodiscard]] Shape wallHead(ModelKind kind, Horizontal facing);
 
 inline constexpr int MaxCuboids = 8;
 
 [[nodiscard]] int cuboidCount(ModelKind kind);
 
-// Bounds of one cuboid in block space before the yaw, or nullopt if this half does not contain it.
+// The box in block space to tessellate for one cuboid, or nullopt if this half does not contain it. Usually that is the
+// cuboid itself. Parts that are tilted or stick out of the block get a stand-in with the same faces inside the block,
+// because the game computes light and ambient occlusion from it; see isMoved().
 [[nodiscard]] std::optional<Box> cuboidBounds(Shape const& shape, int cuboid);
 
 // Faces of cuboidBounds() that can be seen from outside the closed model: bit n is Face n.
 [[nodiscard]] std::uint8_t visibleFaces(Shape const& shape, int cuboid);
 
+// True if the quads of this cuboid have to be moved to MappedQuad::corners.
+[[nodiscard]] bool isMoved(Shape const& shape, int cuboid);
+
+// Where a normal of the tessellated box points to after the move.
+[[nodiscard]] Vec3f movedDirection(Shape const& shape, int cuboid, Vec3f const& direction);
+
 struct MappedQuad {
     bool                 visible{}; // false: an interior face that must not be drawn
     std::array<Vec2f, 4> uv{};      // 0..1 across the model's own texture
+    std::array<Vec3f, 4> corners{}; // the final positions in block space
 };
 
 // Maps one face of cuboidBounds() to its texture. Every corner must sit on a corner of the bounds within `tolerance`;

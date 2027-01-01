@@ -9,15 +9,11 @@
 #include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/BedModel.h"
 #include "mc/client/model/models/BellModel.h"
-#include "mc/client/model/models/DragonHeadModel.h"
-#include "mc/client/model/models/PiglinHeadModel.h"
-#include "mc/client/model/models/SkeletonHeadModel.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/blockactor/BedRenderer.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
 #include "mc/client/renderer/blockactor/BlockActorRenderDispatcher.h"
-#include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
 #include "mc/client/renderer/game/LevelRenderer.h"
 #include "mc/client/renderer/texture/TextureUVCoordinateSet.h"
 #include "mc/deps/core/resource/ResourceLocation.h"
@@ -30,8 +26,10 @@
 #include "mc/world/level/block/actor/SkullBlockActor.h"
 #include "mc/world/level/block/states/BuiltInBlockStates.h"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -130,24 +128,32 @@ Renderer const* rendererFor(BlockActorRendererId id) {
     return level ? static_cast<Renderer const*>(level->mBlockEntityRenderDispatcher.mRenderers.get()[id].get()) : nullptr;
 }
 
-// Our copy of a model is only used while the game's one still consists of the same boxes.
-bool hasBoxes(char const* what, std::initializer_list<ModelPart const*> parts, std::initializer_list<core::Vec3f> sizes) {
+// Says once per reason why something stays vanilla; without this a mistake in here is invisible.
+std::vector<PartPtr> refuse(std::string const& reason) {
     static std::unordered_set<std::string> reported;
-    std::string                            found;
-    bool                                   same     = true;
-    auto                                   expected = sizes.begin();
+    if (reported.size() < 64 && reported.insert(reason).second) logger().warn("Staying vanilla: {}", reason);
+    return {};
+}
+
+// Our copy of a model is only used while the game's one still consists of the same boxes, as far as it tells: once a
+// model is compiled the sizes may be gone, which reads as zero.
+std::optional<std::string>
+differentBoxes(std::initializer_list<ModelPart const*> parts, std::initializer_list<core::Vec3f> sizes) {
+    std::string found;
+    bool        same     = true;
+    bool        known    = false;
+    auto        expected = sizes.begin();
     for (auto const* part : parts)
         for (auto const& cube : part->mCubes.get()) {
             auto const& size  = cube.mSize.get();
             found            += fmt::format(" {}x{}x{}", size.x, size.y, size.z);
-            same = same && expected != sizes.end() && std::abs(size.x - expected->x) < 0.01f
+            known             = known || size.x != 0 || size.y != 0 || size.z != 0;
+            same              = same && expected != sizes.end() && std::abs(size.x - expected->x) < 0.01f
                 && std::abs(size.y - expected->y) < 0.01f && std::abs(size.z - expected->z) < 0.01f;
             if (expected != sizes.end()) ++expected;
         }
-    same = same && expected == sizes.end();
-    if (!same && reported.emplace(what).second)
-        logger().warn("The {} model of this game version is different, it stays vanilla. Its boxes:{}", what, found);
-    return same;
+    if (!known || (same && expected == sizes.end())) return std::nullopt;
+    return found;
 }
 
 // ---- parts ----
@@ -177,7 +183,7 @@ std::vector<PartPtr> containerParts(BlockSource& region, ChestBlockActor& actor,
     BlockPos const& pos     = actor.mPosition.get();
     bool const      large   = actor.mLargeChestPaired != nullptr;
     auto const      texture = containerTexture(block.getTypeName(), large);
-    if (!texture) return {};
+    if (!texture) return refuse("unknown container " + block.getTypeName());
     auto const atlas = atlasRect(texture->name);
     if (!atlas) return {};
 
@@ -206,18 +212,18 @@ std::vector<PartPtr> containerParts(BlockSource& region, ChestBlockActor& actor,
 std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
     auto const* renderer = rendererFor<BedRenderer>(BlockActorRendererId::Bed);
     int const   color    = actor.mDyeColor;
-    if (!renderer || color < 0 || color > 15) return {};
+    if (!renderer || color < 0 || color > 15) return refuse(fmt::format("bed with color {}", color));
     auto const& model = renderer->mBed.get();
-    if (!hasBoxes(
-            "bed",
+    if (auto const boxes = differentBoxes(
             {&model.mBody.get(), &model.mLeg0.get(), &model.mLeg1.get(), &model.mLeg2.get(), &model.mLeg3.get()},
             {{16, 32, 6}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}}
         ))
-        return {};
+        return refuse("the bed model of this game version is different:" + *boxes);
     auto const direction = block.getState<int>(VanillaStates::Direction());
     auto const isHead    = block.getState<bool>(VanillaStates::HeadPieceBit());
-    auto const texture   = textureNameOf(renderer->mTextures[color].get(), "textures/entity/bed/");
-    if (!direction || *direction < 0 || *direction > 3 || !isHead || !texture) return {};
+    if (!direction || *direction < 0 || *direction > 3 || !isHead) return refuse("bed without a direction");
+    auto const texture = textureNameOf(renderer->mTextures[color].get(), "textures/entity/bed/");
+    if (!texture) return refuse(fmt::format("unknown texture for bed color {}", color));
     auto const atlas = atlasRect("bbbe_bed_" + *texture);
     if (!atlas) return {};
     auto const rotation = core::bedRotation(static_cast<core::Horizontal>(*direction));
@@ -225,49 +231,52 @@ std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
 }
 
 std::vector<PartPtr> bellParts(BellBlockActor& actor, Block const& block) {
-    auto const* renderer = rendererFor<BellBlockActorRenderer>(BlockActorRendererId::Bell);
-    if (!renderer) return {};
-    auto const& model = renderer->mBell.get();
-    if (!hasBoxes("bell", {&model.mBellBody.get(), &model.mBellBase.get()}, {{6, 7, 6}, {8, 2, 8}})) return {};
+    if (auto const* renderer = rendererFor<BellBlockActorRenderer>(BlockActorRendererId::Bell)) {
+        auto const& model = renderer->mBell.get();
+        if (auto const boxes =
+                differentBoxes({&model.mBellBody.get(), &model.mBellBase.get()}, {{6, 7, 6}, {8, 2, 8}}))
+            return refuse("the bell model of this game version is different:" + *boxes);
+    }
     auto const atlas = atlasRect("bbbe_bell");
     if (!atlas) return {};
     return {makePart(block, toCore(actor.mPosition.get()), {ModelKind::Bell, 0, core::bellRotation()}, *atlas)};
 }
 
-// Dragon and piglin heads move, and the head of a player has a second layer.
+struct HeadType {
+    std::string_view      block;
+    SkullBlock::SkullType type; // for the one block that all heads shared in the past
+    ModelKind             kind;
+    char const*           texture;
+};
+
+constexpr HeadType HeadTypes[]{
+    {"minecraft:skeleton_skull", SkullBlock::SkullType::Skeleton, ModelKind::MobHead, "bbbe_head_skeleton"},
+    {"minecraft:wither_skeleton_skull", SkullBlock::SkullType::Wither, ModelKind::MobHead, "bbbe_head_wither_skeleton"},
+    {"minecraft:zombie_head", SkullBlock::SkullType::Zombie, ModelKind::MobHead, "bbbe_head_zombie"},
+    {"minecraft:player_head", SkullBlock::SkullType::Char, ModelKind::PlayerHead, "bbbe_head_player"},
+    {"minecraft:creeper_head", SkullBlock::SkullType::Creeper, ModelKind::MobHead, "bbbe_head_creeper"},
+    {"minecraft:dragon_head", SkullBlock::SkullType::Dragon, ModelKind::DragonHead, "bbbe_head_dragon"},
+    {"minecraft:piglin_head", SkullBlock::SkullType::Piglin, ModelKind::PiglinHead, "bbbe_head_piglin"},
+};
+
 std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
-    using enum SkullBlock::SkullType;
-    auto const* renderer = rendererFor<SkullBlockRenderer>(BlockActorRendererId::Skull);
-    auto const  type     = actor.mSkullType;
-    if (!renderer || (type != Skeleton && type != Wither && type != Zombie && type != Creeper)) return {};
-    auto const& model = renderer->mSkullGeometry.get()[static_cast<std::size_t>(type)];
-    if (!model || !hasBoxes("head", {&model->mHead.get()}, {{8, 8, 8}})) return {};
-    auto const facing  = block.getState<int>(VanillaStates::FacingDirection());
-    auto const texture = textureNameOf(renderer->mSkullTextures[static_cast<std::size_t>(type)].get(), "textures/entity/skulls/");
-    if (!facing || !texture) return {};
-    auto const atlas = atlasRect("bbbe_head_" + *texture);
+    auto const& name = block.getTypeName();
+    auto const* type = std::find_if(std::begin(HeadTypes), std::end(HeadTypes), [&](HeadType const& t) {
+        return t.block == name || (name == "minecraft:skull" && t.type == actor.mSkullType);
+    });
+    if (type == std::end(HeadTypes)) return refuse("unknown head " + name);
+    auto const facing = block.getState<int>(VanillaStates::FacingDirection());
+    if (!facing || *facing < 1 || *facing > 5) return refuse("head without a direction: " + name);
+    auto const atlas = atlasRect(type->texture);
     if (!atlas) return {};
 
-    core::Shape shape;
-    switch (*facing) {
-    case 1:
-        shape = core::floorHead(actor.mRotation);
-        break;
-    case 2:
-        shape = core::wallHead(core::Horizontal::North);
-        break;
-    case 3:
-        shape = core::wallHead(core::Horizontal::South);
-        break;
-    case 4:
-        shape = core::wallHead(core::Horizontal::West);
-        break;
-    case 5:
-        shape = core::wallHead(core::Horizontal::East);
-        break;
-    default:
-        return {};
-    }
+    constexpr core::Horizontal Walls[]{
+        core::Horizontal::North,
+        core::Horizontal::South,
+        core::Horizontal::West,
+        core::Horizontal::East
+    };
+    auto const shape = *facing == 1 ? core::floorHead(type->kind, actor.mRotation) : core::wallHead(type->kind, Walls[*facing - 2]);
     return {makePart(block, toCore(actor.mPosition.get()), shape, *atlas)};
 }
 
@@ -310,6 +319,8 @@ std::optional<Subject> subjectOf(BlockActor& actor) {
         return subject;
     case BlockActorType::Skull:
         if (!gConfig.heads) return std::nullopt;
+        // Powered dragon and piglin heads move their mouths and ears.
+        subject.state.animating = gConfig.animations && static_cast<SkullBlockActor&>(actor).mIsDoingAnimation;
         return subject;
     case BlockActorType::Bell:
         if (!gConfig.bells) return std::nullopt;

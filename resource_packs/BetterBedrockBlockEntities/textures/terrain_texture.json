@@ -156,6 +156,15 @@
         },
         "bbbe_head_creeper": {
             "textures": "textures/entity/skulls/creeper"
+        },
+        "bbbe_head_player": {
+            "textures": "textures/entity/steve"
+        },
+        "bbbe_head_dragon": {
+            "textures": "textures/entity/dragon/dragon"
+        },
+        "bbbe_head_piglin": {
+            "textures": "textures/entity/piglin/piglin"
         }
     }
 }

@@ -118,6 +118,7 @@ bool emitPart(
         auto const bounds = core::cuboidBounds(part.shape, cuboid);
         if (!bounds) continue;
         shape.select(*bounds, block, pos);
+        bool const moved = core::isMoved(part.shape, cuboid);
 
         auto const tessellate = [&](unsigned faces, MaskMeaning meaning) {
             auto const before = positions.size();
@@ -152,13 +153,12 @@ bool emitPart(
                         positions[quad + i] = positions[quad];
                         continue;
                     }
-                    if (!part.shape.isTurned()) continue;
-                    auto const local    = positions[quad + i] - mapped->origin;
-                    auto const p        = core::turned(part.shape, {local.x, local.y, local.z});
+                    if (!moved) continue;
+                    auto const& p       = mapped->quad.corners[i];
                     positions[quad + i] = mapped->origin + glm::vec3{p.x, p.y, p.z};
                     if (normals.size() != last) continue;
                     auto&      normal = normals[quad + i];
-                    auto const n      = core::turnedDirection(part.shape, {normal.x, normal.y, normal.z});
+                    auto const n      = core::movedDirection(part.shape, cuboid, {normal.x, normal.y, normal.z});
                     normal            = {n.x, n.y, n.z, normal.w};
                 }
             }

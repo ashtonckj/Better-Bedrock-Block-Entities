@@ -24,6 +24,10 @@ struct Cuboid {
     Vec3f        texMin, texDim; // the full box the texture was laid out for
     float        texU, texV;     // texture offset in pixels
     std::uint8_t hidden;         // faces inside the closed model
+    bool         mirror{};
+    float        tilt{};     // radians around an axis through the pivot, in model space
+    int          tiltAxis{}; // 0 for x, 2 for z
+    Vec3f        pivot{};
 };
 
 struct Model {
@@ -31,6 +35,8 @@ struct Model {
     int                            count;
     Vec2f                          texture;       // size in pixels
     int                            splitAxis{-1}; // the axis along which the model spans two blocks
+    float                          scale{1};
+    Vec3f                          centre{8, 8, 8}; // the model point in the middle of the block
 };
 
 // The lid covers the top pixel row of the base, so the base starts below it to avoid z-fighting.
@@ -105,10 +111,60 @@ constexpr Model Bell{
     {32, 32},
 };
 
-constexpr Model Head{
-    {{{{4, 8, 4}, {12, 16, 12}, {4, 8, 4}, {8, 8, 8}, 0, 0, 0}}},
+constexpr Cuboid whole(Vec3f min, Vec3f size, float u, float v, bool mirror = false) {
+    return {min, {min.x + size.x, min.y + size.y, min.z + size.z}, min, size, u, v, 0, mirror};
+}
+
+constexpr Cuboid tilted(Cuboid cuboid, float radians, int axis, Vec3f pivot) {
+    cuboid.tilt     = radians;
+    cuboid.tiltAxis = axis;
+    cuboid.pivot    = pivot;
+    return cuboid;
+}
+
+// The heads are geometry.mob_head, player_head, dragon_head and piglin of the vanilla resource pack, seen from the neck:
+// y = 0 is the joint, which is 24 in those files, and y points down.
+constexpr Vec3f HeadCentre{0, -8, 0}; // heads stand on the ground
+
+constexpr Model mobHead(float textureHeight) {
+    return {{{whole({-4, -8, -4}, {8, 8, 8}, 0, 0)}}, 1, {64, textureHeight}, -1, 1, HeadCentre};
+}
+
+constexpr Model MobHead    = mobHead(32);
+constexpr Model PlayerHead = mobHead(64);
+
+// At three quarters of its size and raised so that the jaw rests on the ground. The jaw is slightly open.
+constexpr Model DragonHead{
+    {{
+        whole({-8, -8, -10}, {16, 16, 16}, 112, 30),
+        whole({-5, -12, -4}, {2, 4, 6}, 0, 0, true),
+        whole({3, -12, -4}, {2, 4, 6}, 0, 0),
+        whole({-6, -1, -24}, {12, 5, 16}, 176, 44),
+        whole({-5, -3, -22}, {2, 2, 4}, 112, 0, true),
+        whole({3, -3, -22}, {2, 2, 4}, 112, 0),
+        tilted(whole({-6, 4, -24}, {12, 4, 16}, 176, 65), 0.2f, 0, {0, 4, -8}),
+    }},
+    7,
+    {256, 256},
+    -1,
+    0.75f,
+    {0, -2.68f, 0},
+};
+
+constexpr Model PiglinHead{
+    {{
+        whole({-5, -8, -4}, {10, 8, 8}, 0, 0),
+        whole({-2, -4, -5}, {4, 4, 1}, 31, 1),
+        whole({2, -2, -5}, {1, 2, 1}, 2, 4),
+        whole({-3, -2, -5}, {1, 2, 1}, 2, 0),
+        tilted(whole({4, -6, -2}, {1, 5, 4}, 51, 6), -0.7f, 2, {5, -6, 0}),
+        tilted(whole({-5, -6, -2}, {1, 5, 4}, 39, 6), 0.7f, 2, {-5, -6, 0}),
+    }},
+    6,
+    {64, 64},
+    -1,
     1,
-    {64, 32},
+    HeadCentre,
 };
 
 constexpr Model const& modelOf(ModelKind kind) {
@@ -117,8 +173,14 @@ constexpr Model const& modelOf(ModelKind kind) {
         return Bed;
     case ModelKind::Bell:
         return Bell;
-    case ModelKind::Head:
-        return Head;
+    case ModelKind::MobHead:
+        return MobHead;
+    case ModelKind::PlayerHead:
+        return PlayerHead;
+    case ModelKind::DragonHead:
+        return DragonHead;
+    case ModelKind::PiglinHead:
+        return PiglinHead;
     case ModelKind::DoubleChest:
         return DoubleChest;
     case ModelKind::ShulkerBox:
@@ -163,10 +225,12 @@ Vec3f blockOrigin(Shape const& shape) {
 
 Vec3f toBlock(Shape const& shape, Vec3f const& model) {
     auto const  origin = blockOrigin(shape);
+    auto const& c      = modelOf(shape.kind).centre;
+    float const unit   = modelOf(shape.kind).scale / 16;
     Vec3f const centred{
-        (model.x - origin.x) / 16 - 0.5f,
-        0.5f - (model.y - origin.y) / 16,
-        0.5f - (model.z - origin.z) / 16
+        (model.x - origin.x - c.x) * unit,
+        (c.y - model.y + origin.y) * unit,
+        (c.z - model.z + origin.z) * unit
     };
     auto const p = shape.rotation.apply(centred);
     return {p.x + 0.5f + shape.offset.x, p.y + 0.5f + shape.offset.y, p.z + 0.5f + shape.offset.z};
@@ -177,15 +241,60 @@ Vec3f toModel(Shape const& shape, Vec3f const& block) {
     auto const centred = shape.rotation.applyInverse(
         {block.x - 0.5f - shape.offset.x, block.y - 0.5f - shape.offset.y, block.z - 0.5f - shape.offset.z}
     );
+    auto const& c    = modelOf(shape.kind).centre;
+    float const unit = modelOf(shape.kind).scale / 16;
+    return {centred.x / unit + c.x + origin.x, c.y - centred.y / unit + origin.y, c.z - centred.z / unit + origin.z};
+}
+
+Box boxOf(Shape const& shape, Piece const& piece) {
+    auto const a = toBlock(shape, piece.min), b = toBlock(shape, piece.max);
     return {
-        (centred.x + 0.5f) * 16 + origin.x,
-        (0.5f - centred.y) * 16 + origin.y,
-        (0.5f - centred.z) * 16 + origin.z
+        {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)},
+        {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}
     };
 }
 
+// Same faces, but inside the block and clear of its borders.
+Box standIn(Box box) {
+    for (int axis = 0; axis < 3; ++axis) {
+        box.min[axis] = std::clamp(box.min[axis], 0.1f, 0.7f);
+        box.max[axis] = std::clamp(box.max[axis], box.min[axis] + 0.2f, 0.9f);
+    }
+    return box;
+}
+
+Vec3f tiltedDirection(Cuboid const& c, Vec3f const& d) {
+    if (c.tilt == 0) return d;
+    float const s = std::sin(c.tilt), k = std::cos(c.tilt);
+    if (c.tiltAxis == 0) return {d.x, d.y * k - d.z * s, d.y * s + d.z * k};
+    return {d.x * k - d.y * s, d.x * s + d.y * k, d.z};
+}
+
+Vec3f yawed(Shape const& shape, Vec3f const& d) {
+    return {d.x * shape.yawCos - d.z * shape.yawSin, d.y, d.x * shape.yawSin + d.z * shape.yawCos};
+}
+
+bool needsStandIn(Cuboid const& c, Box const& box) {
+    if (c.tilt != 0) return true;
+    for (int axis = 0; axis < 3; ++axis)
+        if (box.min[axis] < -0.001f || box.max[axis] > 1.001f) return true;
+    return false;
+}
+
+// The final place of a model point.
+Vec3f place(Shape const& shape, Cuboid const& c, Vec3f const& model) {
+    auto const t = tiltedDirection(c, {model.x - c.pivot.x, model.y - c.pivot.y, model.z - c.pivot.z});
+    auto const b = toBlock(shape, {t.x + c.pivot.x, t.y + c.pivot.y, t.z + c.pivot.z});
+    auto const p = yawed(shape, {b.x - 0.5f, b.y, b.z - 0.5f});
+    return {p.x + 0.5f, p.y, p.z + 0.5f};
+}
+
 Vec2f texel(Cuboid const& c, ModelFace face, Vec3f const& p) {
-    float const x = p.x - c.texMin.x, y = p.y - c.texMin.y, z = p.z - c.texMin.z;
+    if (c.mirror) {
+        if (face == XMax) face = XMin;
+        else if (face == XMin) face = XMax;
+    }
+    float const x = c.mirror ? c.texMin.x + c.texDim.x - p.x : p.x - c.texMin.x, y = p.y - c.texMin.y, z = p.z - c.texMin.z;
     float const w = c.texDim.x, d = c.texDim.z;
     float const u = c.texU, v = c.texV;
     switch (face) {
@@ -274,16 +383,16 @@ Rotation bellRotation() { return shulkerRotation(Face::Down); }
 
 Rotation headRotation() { return chestRotation(Horizontal::North); }
 
-Shape floorHead(float degrees) {
-    Shape shape{ModelKind::Head, 0, headRotation()};
+Shape floorHead(ModelKind kind, float degrees) {
+    Shape shape{kind, 0, headRotation()};
     float const radians = degrees * 3.14159265f / 180;
     shape.yawSin        = std::sin(radians);
     shape.yawCos        = std::cos(radians);
     return shape;
 }
 
-Shape wallHead(Horizontal facing) {
-    Shape shape{ModelKind::Head, 0, headRotation(), {0, 0.25f, 0.24f}};
+Shape wallHead(ModelKind kind, Horizontal facing) {
+    Shape shape{kind, 0, headRotation(), {0, 0.25f, 0.24f}};
     switch (facing) {
     case Horizontal::South:
         shape.yawSin = 0;
@@ -301,15 +410,6 @@ Shape wallHead(Horizontal facing) {
         break;
     }
     return shape;
-}
-
-Vec3f turnedDirection(Shape const& shape, Vec3f const& d) {
-    return {d.x * shape.yawCos - d.z * shape.yawSin, d.y, d.x * shape.yawSin + d.z * shape.yawCos};
-}
-
-Vec3f turned(Shape const& shape, Vec3f const& point) {
-    auto const p = turnedDirection(shape, {point.x - 0.5f, point.y, point.z - 0.5f});
-    return {p.x + 0.5f, p.y, p.z + 0.5f};
 }
 
 Pos secondHalfOffset(Horizontal facing) {
@@ -331,11 +431,23 @@ std::optional<Box> cuboidBounds(Shape const& shape, int cuboid) {
     if (cuboid < 0 || cuboid >= model.count) return std::nullopt;
     auto const piece = pieceOf(shape, model.cuboids[cuboid]);
     if (!piece) return std::nullopt;
-    auto const a = toBlock(shape, piece->min), b = toBlock(shape, piece->max);
-    return Box{
-        {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)},
-        {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}
-    };
+    auto const box = boxOf(shape, *piece);
+    return needsStandIn(model.cuboids[cuboid], box) ? standIn(box) : box;
+}
+
+bool isMoved(Shape const& shape, int cuboid) {
+    auto const& model = modelOf(shape.kind);
+    if (cuboid < 0 || cuboid >= model.count) return false;
+    auto const piece = pieceOf(shape, model.cuboids[cuboid]);
+    return piece
+        && (shape.yawSin != 0 || shape.yawCos != 1 || needsStandIn(model.cuboids[cuboid], boxOf(shape, *piece)));
+}
+
+Vec3f movedDirection(Shape const& shape, int cuboid, Vec3f const& direction) {
+    auto const inModel = shape.rotation.applyInverse(direction);
+    // Model space has y and z the other way round.
+    auto const t = tiltedDirection(modelOf(shape.kind).cuboids[cuboid], {inModel.x, -inModel.y, -inModel.z});
+    return yawed(shape, shape.rotation.apply({t.x, -t.y, -t.z}));
 }
 
 std::uint8_t visibleFaces(Shape const& shape, int cuboid) {
@@ -369,6 +481,7 @@ mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float
     auto const& model = modelOf(shape.kind);
     auto const& box   = model.cuboids[cuboid];
     auto const  piece = *pieceOf(shape, box);
+    auto const  real  = boxOf(shape, piece);
 
     // Snap to the exact corner so float error in large coordinates cannot shift the texture.
     std::array<Vec3f, 4> snapped{};
@@ -377,9 +490,9 @@ mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float
         Vec3f exact;
         for (int axis = 0; axis < 3; ++axis) {
             float const low = bounds->min[axis], high = bounds->max[axis], value = corners[i][axis];
-            float const nearest = std::abs(value - low) <= std::abs(value - high) ? low : high;
-            if (!(std::abs(value - nearest) <= tolerance)) return std::nullopt;
-            exact[axis] = nearest;
+            bool const  isLow = std::abs(value - low) <= std::abs(value - high);
+            if (!(std::abs(value - (isLow ? low : high)) <= tolerance)) return std::nullopt;
+            exact[axis] = isLow ? real.min[axis] : real.max[axis];
         }
         snapped[i]       = toModel(shape, exact);
         auto const upper = [&](int axis) {
@@ -416,7 +529,8 @@ mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float
     quad.visible = (piece.hidden & bit(face)) == 0;
     for (int i = 0; i < 4; ++i) {
         auto const t = texel(box, face, snapped[i]);
-        quad.uv[i]   = {t.u / model.texture.u, t.v / model.texture.v};
+        quad.uv[i]      = {t.u / model.texture.u, t.v / model.texture.v};
+        quad.corners[i] = place(shape, box, snapped[i]);
     }
     return quad;
 }
