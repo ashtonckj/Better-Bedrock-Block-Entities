@@ -1,15 +1,20 @@
 # Better Bedrock Block Entities
 
-A client-side [LeviLamina](https://github.com/LiteLDev/LeviLamina) mod for Minecraft Bedrock on Windows that makes
-large storage rooms cheaper to draw.
+<img src="assets/icon.png" alt="A chest that is part of the terrain" width="128" align="right">
 
-Bedrock draws every chest, ender chest and shulker box as a separate model, every frame. This mod builds closed ones
-into the terrain mesh, next to ordinary blocks, and goes back to the normal model only while a lid is moving. It brings
-the idea of [Better Block Entities](https://modrinth.com/mod/better-block-entities) for Java Edition to Bedrock; no code
-is shared with that mod.
+Storage rooms, sign walls and piston doors cost far more FPS in Bedrock than ordinary blocks do. This client-side
+[LeviLamina](https://github.com/LiteLDev/LeviLamina) mod for Minecraft Bedrock on Windows takes most of that cost away.
+
+Bedrock draws every chest, sign, bed or piston as a separate model, every frame. This mod builds those at rest into the
+terrain mesh, next to ordinary blocks, and draws a model only while something moves.
+
+- **Animations stay.** Lids open, bells ring, pots wobble and dragon heads snap. Only banners no longer wave.
+- **Texture packs keep working**, and so does Vibrant Visuals.
+- **Worlds are safe.** The mod changes how blocks are drawn on your screen and never touches world data.
+- **Every kind of block has its own switch**, and `/bbbe off` shows the vanilla way at any time.
 
 > [!WARNING]
-> Early version. Try it on a world you have a backup of. It only changes rendering and never touches world data.
+> Early version. Try it on a world you have a backup of.
 
 ## Supported blocks
 
@@ -36,7 +41,7 @@ Bedrock already, so there is nothing to gain from baking them.
 
 - Minecraft Bedrock 1.26.60 for Windows with the LeviLamina 26.60 **client**, for example installed with LeviLauncher
 
-The mod hooks internal game functions, so it needs a new build for every Minecraft release line.
+Other game versions need a build of their own, see [below](#other-game-versions). It works next to OptiPiston.
 
 ## Install
 
@@ -97,6 +102,32 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 - Things that move cannot be part of the terrain mesh. They are drawn one by one with the materials and light of terrain.
 - Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
 
+## Questions
+
+**Does the server need it?** No. Only your own game draws differently.
+
+**Does it bring FPS everywhere?** No. It helps where many of the supported blocks are in view. Elsewhere nothing changes.
+
+**Something looks wrong. What now?** Compare with `/bbbe off`. If it is fine there, please open an
+[issue](https://github.com/ashtonckj/Better-Bedrock-Block-Entities/issues) with a screenshot, the output of
+`/bbbe status` and `logs/latest.log`.
+
+## Other game versions
+
+A LeviLamina mod is tied to one Minecraft release line, as it hooks into functions of the game and reads its memory, and
+both change between releases. So every line needs its own build, and somebody has to look at it in the game.
+
+The `compatibility` workflow does the first half: once a week it tries to build the mod for the newest LeviLamina and
+opens an issue with the result. To try any version by hand, run it from the Actions tab, or locally:
+
+```powershell
+xmake f -y -p windows -a x64 -m release --levilamina_version=26.60.14
+xmake
+```
+
+If it compiles, these places still need a look, because they rely on more than the headers say: `lightTextureOf` and
+`Capabilities` in `src/render/MovingParts.cpp`, and the sizes and offsets of the models in `src/core/Model.cpp`.
+
 ## Build
 
 Needs Visual Studio 2022 with the C++ workload, [LLVM](https://github.com/llvm/llvm-project/releases) (`clang-cl`) and
@@ -143,3 +174,7 @@ xmake run core-tests
 ## License
 
 [CC0-1.0](LICENSE)
+
+The idea comes from [Better Block Entities](https://modrinth.com/mod/better-block-entities) for Java Edition. This is an
+independent project that shares no code or artwork with it. Not an official Minecraft product, and not approved by or
+associated with Mojang or Microsoft.

@@ -4,8 +4,9 @@ version = "0.1.0"
 
 [info]
 name = "Better Bedrock Block Entities"
-description = "Draws closed chests, ender chests and shulker boxes as part of the terrain for more FPS."
-tags = ["platform:levilamina", "type:mod", "performance", "rendering"]
+description = "More FPS around chests, signs, beds, pistons and other block entities, by making them part of the terrain while they rest."
+tags = ["optimization"]
+logo = "https://raw.githubusercontent.com/ashtonckj/Better-Bedrock-Block-Entities/main/assets/icon.png"
 
 # This mod only changes rendering, so there is no server entry.
 

@@ -1,0 +1,98 @@
+# Tries to build the mod for a LeviLamina release it was not made for and opens an issue with the result.
+# A build that works still has to be tried in the game.
+name: compatibility
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: LeviLamina version such as 26.70.0, empty for the newest
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.version }}
+        run: |
+          version="$WANTED"
+          if [ -z "$version" ]; then
+            version=$(gh api repos/LiteLDev/LeviLamina/releases/latest --jq .tag_name)
+          fi
+          version="${version#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a version: $version"
+            exit 1
+          fi
+          supported=$(sed -nE 's/.*set_default\("([0-9]+\.[0-9]+)\.\*"\).*/\1/p' xmake.lua)
+          build=true
+          # The ordinary build covers the line the mod is made for.
+          if [ -z "$WANTED" ] && [ "${version%.*}" = "$supported" ]; then build=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "LeviLamina $version, made for $supported, build: $build"
+
+  build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+
+      - name: Setup LLVM
+        uses: ZhongRuoyu/setup-llvm@v0
+        with:
+          llvm-version: 22
+
+      - run: |
+          xmake repo -u
+
+      - run: |
+          xmake f -a x64 -m release -p windows -v --target_type=client --levilamina_version=${{ needs.version.outputs.version }} -y
+
+      - run: |
+          xmake -v -y
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: untested-for-levilamina-${{ needs.version.outputs.version }}
+          path: |
+            bin/
+
+  report:
+    needs: [version, build]
+    if: always() && needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          RESULT: ${{ needs.build.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$RESULT" = success ]; then
+            title="LeviLamina $VERSION: compiles, needs a test in the game"
+          else
+            title="LeviLamina $VERSION: does not compile"
+          fi
+          known=$(gh issue list --state all --limit 200 --json title --jq '.[].title')
+          if grep -qxF "$title" <<< "$known"; then exit 0; fi
+          gh issue create --title "$title" --body "Result of an automatic build: $RUN"

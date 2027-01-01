@@ -12,8 +12,14 @@ option("target_type")
     set_values("client")
 option_end()
 
--- The hooks are tied to one Minecraft release line.
-add_requires("levilamina 26.60.*", {configs = {target_type = "client"}})
+-- The hooks are tied to one Minecraft release line. Another one can be tried with --levilamina_version=26.70.0, which is
+-- what the compatibility workflow does. That it compiles does not mean that it works: see "Other game versions" in README.
+option("levilamina_version")
+    set_default("26.60.*")
+    set_showmenu(true)
+option_end()
+
+add_requires("levilamina " .. (get_config("levilamina_version") or "26.60.*"), {configs = {target_type = "client"}})
 add_requires("levibuildscript")
 
 if not has_config("vs_runtime") then
