@@ -1,10 +1,12 @@
 // Plain executable, no framework: exit code 0 means every check passed.
 #include "core/BakeRegistry.h"
+#include "core/Banner.h"
 #include "core/Model.h"
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -113,6 +115,8 @@ void testQuads() {
         }
     }
     shapes.push_back({ModelKind::Bell, 0, bellRotation()});
+    shapes.push_back(banner(ModelKind::StandingBanner, 22.5f, nullptr));
+    shapes.push_back(banner(ModelKind::WallBanner, 90, nullptr));
     for (int f = 0; f < 4; ++f) {
         auto const facing = static_cast<Horizontal>(f);
         for (auto const kind :
@@ -125,7 +129,7 @@ void testQuads() {
         shapes.push_back(decoratedPot(facing));
     }
     for (auto const& shape : shapes) {
-        for (int c = 0; c < cuboidCount(shape.kind); ++c) {
+        for (int c = 0; c < cuboidCount(shape); ++c) {
             auto const bounds = cuboidBounds(shape, c);
             if (shape.kind == ModelKind::Bed && !bounds) continue; // the legs of the other half
             CHECK(bounds.has_value());
@@ -173,7 +177,7 @@ Box extentOf(Shape const& shape) {
         {99,  99,  99 },
         {-99, -99, -99}
     };
-    for (int c = 0; c < cuboidCount(shape.kind); ++c)
+    for (int c = 0; c < cuboidCount(shape); ++c)
         for (auto const& face : facesOf(*cuboidBounds(shape, c)))
             for (auto const& p : mapQuad(shape, c, face, 1e-3f)->corners)
                 for (int axis = 0; axis < 3; ++axis) {
@@ -283,12 +287,61 @@ void testSignsAndPots() {
     CHECK(near(extentOf(pot).max.y, 20.0f / 16 - 0.1f / 16));
 }
 
+void testBanners() {
+    // Plain cloth is one piece per side, whatever is painted on with no cover at all.
+    FlagPattern const nothing;
+    Tint const        red{0.7f, 0.2f, 0.1f}, white{1, 1, 1};
+    FlagLayer const   invisible{&nothing, red};
+    CHECK(cutFlag(white, {}).size() == 2 && cutFlag(white, {&invisible, 1}).size() == 2);
+
+    // A stripe on the left as seen from the front, and with it on the right as seen from behind.
+    FlagPattern stripe;
+    for (int y = 0; y < FlagHeight; ++y)
+        for (int x = 0; x < 6; ++x) {
+            stripe.cover[static_cast<std::size_t>(y * FlagWidth * 2 + x)]                     = 255;
+            stripe.cover[static_cast<std::size_t>(y * FlagWidth * 2 + FlagWidth * 2 - 1 - x)] = 255;
+        }
+    FlagLayer const layer{&stripe, red};
+    auto            flag = std::make_shared<Flag>();
+    flag->pieces         = cutFlag(white, {&layer, 1});
+    CHECK(flag->pieces.size() == 4);
+    auto const shape = banner(ModelKind::StandingBanner, 0, flag);
+    CHECK(cuboidCount(shape) == cuboidCount(ModelKind::StandingBanner) + 4);
+    float redLeft = 9, redRight = -9, area[2]{};
+    for (int c = cuboidCount(ModelKind::StandingBanner); c < cuboidCount(shape); ++c) {
+        int visible = 0;
+        for (auto const& face : facesOf(*cuboidBounds(shape, c))) {
+            auto const quad = mapQuad(shape, c, face, 1e-3f);
+            CHECK(quad.has_value());
+            if (!quad || !quad->visible) continue;
+            ++visible;
+            float low = 9, high = -9, top = 9, bottom = -9;
+            for (int i = 0; i < 4; ++i) {
+                low = std::min(low, quad->uv[i].u), high = std::max(high, quad->uv[i].u);
+                top = std::min(top, quad->uv[i].v), bottom = std::max(bottom, quad->uv[i].v);
+                if (quad->tint.g > 0.5f) continue;
+                redLeft = std::min(redLeft, quad->corners[i].x), redRight = std::max(redRight, quad->corners[i].x);
+            }
+            area[low * 64 >= 21.9f] += (high - low) * (bottom - top) * 64 * 64;
+        }
+        CHECK(visible == 1);
+    }
+    CHECK(near(redLeft, 0.5f - 10.0f / 24) && near(redRight, 0.5f - 4.0f / 24)); // the same place from both sides
+    CHECK(std::abs(area[0] - 800) < 0.1f && std::abs(area[1] - 800) < 0.1f);     // all of both sides, once
+
+    // Something as busy as a gradient is simplified rather than cut into single pixels.
+    FlagPattern noise;
+    for (std::size_t i = 0; i < noise.cover.size(); ++i) noise.cover[i] = static_cast<std::uint8_t>(i * 7919 % 256);
+    FlagLayer const busy{&noise, red};
+    CHECK(cutFlag(white, {&busy, 1}).size() < 1700);
+}
+
 // The visible faces of a closed shulker box must tile its six sides exactly: any overlap is z-fighting.
 void testShulkerHasNoOverlap() {
     for (int f = 0; f < 6; ++f) {
         Shape const                       shape{ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))};
         std::map<std::array<int, 3>, int> cover; // side, then pixel on that side
-        for (int c = 0; c < cuboidCount(shape.kind); ++c) {
+        for (int c = 0; c < cuboidCount(shape); ++c) {
             auto const bounds = *cuboidBounds(shape, c);
             for (int side = 0; side < 6; ++side) {
                 auto const quad = mapQuad(shape, c, facesOf(bounds)[side], 1e-3f);
@@ -713,7 +766,7 @@ void bench() {
 // `--dump` prints every visible quad for the offline preview: shape, corners, texture coordinates.
 void dump() {
     auto const print = [](char const* name, Shape const& shape, Pos offset) {
-        for (int c = 0; c < cuboidCount(shape.kind); ++c)
+        for (int c = 0; c < cuboidCount(shape); ++c)
             for (auto const& face : facesOf(cuboidBounds(shape, c).value_or(Box{}))) {
                 if (!cuboidBounds(shape, c)) continue;
                 auto const quad = mapQuad(shape, c, face, 1e-3f);
@@ -731,7 +784,7 @@ void dump() {
                         quad->uv[i].v
                     );
                 }
-                std::printf("\n");
+                std::printf(" %g %g %g\n", quad->tint.r, quad->tint.g, quad->tint.b);
             }
     };
     for (int f = 0; f < 4; ++f) {
@@ -772,6 +825,35 @@ void dump() {
         print(("hangv" + name).c_str(), sign(ModelKind::AttachedHangingSign, static_cast<float>(f) * 22.5f), {});
         print(("pot" + name).c_str(), decoratedPot(facing), {});
     }
+    // Banners from a file written by the preview script: name, kind, degrees, base, layers with color and cover.
+    if (auto* const file = std::fopen("banners.bin", "rb")) {
+        int count = 0;
+        (void)std::fread(&count, 4, 1, file);
+        for (int b = 0; b < count; ++b) {
+            int                      head[2]{};
+            float                    degrees{};
+            auto                     flag = std::make_shared<Flag>();
+            std::vector<FlagPattern> patterns;
+            std::vector<FlagLayer>   layers;
+            (void)std::fread(head, 4, 2, file), (void)std::fread(&degrees, 4, 1, file);
+            (void)std::fread(&flag->base, 4, 3, file);
+            patterns.resize(static_cast<std::size_t>(head[1]));
+            for (auto& pattern : patterns) {
+                FlagLayer layer{&pattern, {}};
+                (void)std::fread(&layer.color, 4, 3, file), (void)std::fread(&pattern.brightness, 4, 1, file);
+                (void)std::fread(pattern.cover.data(), 1, pattern.cover.size(), file);
+                layers.push_back(layer);
+            }
+            flag->pieces = cutFlag(flag->base, layers);
+            std::fprintf(stderr, "banner %d: %zu pieces\n", b, flag->pieces.size());
+            print(
+                ("flag" + std::to_string(b)).c_str(),
+                banner(head[0] ? ModelKind::WallBanner : ModelKind::StandingBanner, degrees, flag),
+                {}
+            );
+        }
+        std::fclose(file);
+    }
     print("bell0", {ModelKind::Bell, 0, bellRotation()}, {});
     for (int f = 0; f < 6; ++f)
         print(
@@ -798,6 +880,7 @@ int main(int argc, char** argv) {
     testQuads();
     testBedsBellsAndHeads();
     testSignsAndPots();
+    testBanners();
     testShulkerHasNoOverlap();
     testVariant();
     testRetry();

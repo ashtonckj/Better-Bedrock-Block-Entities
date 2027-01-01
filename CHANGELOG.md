@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Closed chests, trapped chests, copper chests, ender chests and shulker boxes are drawn as part of the terrain mesh
-- Bells and all heads
+- Beds, bells and all heads
+- Banners with their patterns; baked ones do not wave
 - Signs and hanging signs of all kinds of wood, and decorated pots with their designs
 - `/bbbe on`, `/bbbe off` and `/bbbe status`
 - `/bbbe status` shows the time spent on block entities per frame

@@ -318,6 +318,12 @@
         },
         "bbbe_pot_snort": {
             "textures": "textures/blocks/snort_pottery_pattern"
+        },
+        "bbbe_banner": {
+            "textures": "textures/entity/banner/banner_base"
+        },
+        "bbbe_banner_illager": {
+            "textures": "textures/entity/banner/banner_pattern_illager"
         }
     }
 }

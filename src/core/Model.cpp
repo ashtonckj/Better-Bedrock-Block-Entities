@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <utility>
 
 namespace bbbe::core {
 
@@ -31,6 +32,8 @@ struct Cuboid {
     float        inflate{};     // the drawn box is this much larger on every side than the one the texture is for
     bool         flat{};        // no depth: both sides show the front texture
     bool         ownTextures{}; // the faces of the body of a pot, see potTexel()
+    std::uint8_t texture{};
+    Tint         tint{};
 };
 
 struct Model {
@@ -84,6 +87,7 @@ constexpr Model shulkerModel() {
 
 constexpr Model ShulkerBox = shulkerModel();
 
+// The game's model also has rails between the legs, which are empty in the texture of every color.
 // Modelled standing up: the pillow is at y = 0, the mattress faces the front. bedRotation() lays it down.
 constexpr Model bedModel() {
     constexpr Vec3f Leg{3, 3, 3};
@@ -91,10 +95,10 @@ constexpr Model bedModel() {
     return {
         {{
             {{0, 0, 7}, {16, 32, 13}, {0, 0, 7}, {16, 32, 6}, 0, 0, 0},
-            {{0, 0, 13}, {3, 3, 16}, {0, 0, 13}, Leg, 0, 38, Hidden},
-            {{13, 0, 13}, {16, 3, 16}, {13, 0, 13}, Leg, 12, 38, Hidden},
-            {{0, 29, 13}, {3, 32, 16}, {0, 29, 13}, Leg, 0, 44, Hidden},
-            {{13, 29, 13}, {16, 32, 16}, {13, 29, 13}, Leg, 12, 44, Hidden},
+            {{0, 0, 13}, {3, 3, 16}, {0, 0, 13}, Leg, 0, 44, Hidden},
+            {{13, 0, 13}, {16, 3, 16}, {13, 0, 13}, Leg, 12, 44, Hidden},
+            {{0, 29, 13}, {3, 32, 16}, {0, 29, 13}, Leg, 0, 38, Hidden},
+            {{13, 29, 13}, {16, 32, 16}, {13, 29, 13}, Leg, 12, 38, Hidden},
         }},
         5,
         {64, 64},
@@ -315,8 +319,52 @@ constexpr Model DecoratedPot{
     {32, 32},
 };
 
+// ---- banners ----
+
+// The cloth hangs from its upper edge and leans away from the pole a little. Its two sides are made of flag pieces.
+constexpr Vec3f FlagMin{-10, -32, -2}, FlagSize{20, 40, 1}, FlagPivot{0, -32, 0};
+constexpr float FlagTilt = -0.0125f * 3.14159265f;
+
+constexpr Cuboid FlagEdges =
+    tilted(without(whole(FlagMin, FlagSize, 0, 0), bit(Front) | bit(Back)), FlagTilt, 0, FlagPivot);
+constexpr Cuboid BannerBar = whole({-10, -32, -1}, {20, 2, 2}, 0, 42);
+
+constexpr Model StandingBanner{
+    {{FlagEdges, BannerBar, whole({-1, -30, -1}, {2, 42, 2}, 44, 0)}},
+    3,
+    {64, 64},
+    -1,
+    2.0f / 3,
+    {0, 0, 0},
+};
+
+constexpr Model WallBanner{
+    {{FlagEdges, BannerBar}},
+    2,
+    {64, 64},
+    -1,
+    2.0f / 3,
+    {0, 0, 0}
+};
+
+Cuboid flagCuboid(FlagPiece const& piece, std::uint8_t texture) {
+    Cuboid c = FlagEdges;
+    // Seen from behind, left is right.
+    float const x = piece.back ? static_cast<float>(FlagSize.x) - piece.x - piece.width : piece.x;
+    c.min         = {FlagMin.x + x, FlagMin.y + piece.y, FlagMin.z};
+    c.max         = {c.min.x + piece.width, c.min.y + piece.height, FlagMin.z + FlagSize.z};
+    c.hidden      = allBut({piece.back ? Back : Front});
+    c.tint        = piece.tint;
+    c.texture     = texture;
+    return c;
+}
+
 constexpr Model const& modelOf(ModelKind kind) {
     switch (kind) {
+    case ModelKind::StandingBanner:
+        return StandingBanner;
+    case ModelKind::WallBanner:
+        return WallBanner;
     case ModelKind::StandingSign:
         return StandingSign;
     case ModelKind::WallSign:
@@ -385,6 +433,22 @@ Vec2f potTexel(ModelFace face, Vec3f const& p) {
         return {(p.x + 13) / 32, (28 - p.z) / 32};
     }
     return {};
+}
+
+std::optional<Cuboid> cuboidOf(Shape const& shape, int index) {
+    auto const& model = modelOf(shape.kind);
+    if (index < 0) return std::nullopt;
+    if (index < model.count) {
+        auto cuboid = model.cuboids[static_cast<std::size_t>(index)];
+        if (shape.flag && index == 0) { // the edges
+            cuboid.tint    = shape.flag->base;
+            cuboid.texture = shape.flag->texture;
+        }
+        return cuboid;
+    }
+    auto const piece = static_cast<std::size_t>(index - model.count);
+    if (!shape.flag || piece >= shape.flag->pieces.size()) return std::nullopt;
+    return flagCuboid(shape.flag->pieces[piece], shape.flag->texture);
 }
 
 struct Piece {
@@ -533,6 +597,13 @@ Vec3f Placement::direction(Vec3f const& d) const {
     return {out.x / length, out.y / length, out.z / length};
 }
 
+float Placement::scale() const { return 16 * std::sqrt(m[0][0] * m[0][0] + m[1][0] * m[1][0] + m[2][0] * m[2][0]); }
+
+void Placement::resize(float factor) {
+    for (auto& row : m)
+        for (int c = 0; c < 3; ++c) row[c] *= factor;
+}
+
 Vec3f Rotation::apply(Vec3f const& v) const {
     Vec3f out;
     for (int r = 0; r < 3; ++r)
@@ -646,6 +717,14 @@ Shape sign(ModelKind kind, float degrees) {
     return shape;
 }
 
+Shape banner(ModelKind kind, float degrees, std::shared_ptr<Flag const> flag) {
+    auto shape = sign(kind, degrees);
+    // Reaches far into the block below.
+    if (kind == ModelKind::WallBanner) shape.offset = {0, -0.9792f, -0.4375f};
+    shape.flag = std::move(flag);
+    return shape;
+}
+
 Shape decoratedPot(Horizontal front) { return {ModelKind::DecoratedPot, 0, chestRotation(front)}; }
 
 Pos secondHalfOffset(Horizontal facing) {
@@ -662,36 +741,39 @@ std::optional<int> halfOf(Pos const& self, Pos const& other, Horizontal facing) 
 
 int cuboidCount(ModelKind kind) { return modelOf(kind).count; }
 
+int cuboidCount(Shape const& shape) {
+    return modelOf(shape.kind).count + (shape.flag ? static_cast<int>(shape.flag->pieces.size()) : 0);
+}
+
 std::optional<Box> cuboidBounds(Shape const& shape, int cuboid) {
-    auto const& model = modelOf(shape.kind);
-    if (cuboid < 0 || cuboid >= model.count) return std::nullopt;
-    auto const piece = pieceOf(shape, model.cuboids[cuboid]);
+    auto const source = cuboidOf(shape, cuboid);
+    if (!source) return std::nullopt;
+    auto const piece = pieceOf(shape, *source);
     if (!piece) return std::nullopt;
     auto const box = boxOf(shape, *piece);
-    return needsStandIn(model.cuboids[cuboid], box) ? standIn(box) : box;
+    return needsStandIn(*source, box) ? standIn(box) : box;
 }
 
 bool isMoved(Shape const& shape, int cuboid) {
-    auto const& model = modelOf(shape.kind);
-    if (cuboid < 0 || cuboid >= model.count) return false;
-    auto const piece = pieceOf(shape, model.cuboids[cuboid]);
+    auto const source = cuboidOf(shape, cuboid);
+    if (!source) return false;
+    auto const piece = pieceOf(shape, *source);
     return piece
-        && (shape.placement || shape.yawSin != 0 || shape.yawCos != 1
-            || needsStandIn(model.cuboids[cuboid], boxOf(shape, *piece)));
+        && (shape.placement || shape.yawSin != 0 || shape.yawCos != 1 || needsStandIn(*source, boxOf(shape, *piece)));
 }
 
 Vec3f movedDirection(Shape const& shape, int cuboid, Vec3f const& direction) {
     auto const inModel = shape.rotation.applyInverse(direction);
     // Model space has y and z the other way round.
-    auto const t = tiltedDirection(modelOf(shape.kind).cuboids[cuboid], {inModel.x, -inModel.y, -inModel.z});
+    auto const t = tiltedDirection(cuboidOf(shape, cuboid).value_or(Cuboid{}), {inModel.x, -inModel.y, -inModel.z});
     if (shape.placement) return shape.placement->direction(t);
     return yawed(shape, shape.rotation.apply({t.x, -t.y, -t.z}));
 }
 
 std::uint8_t visibleFaces(Shape const& shape, int cuboid) {
-    auto const& model = modelOf(shape.kind);
-    if (cuboid < 0 || cuboid >= model.count) return 0;
-    auto const piece = pieceOf(shape, model.cuboids[cuboid]);
+    auto const source = cuboidOf(shape, cuboid);
+    if (!source) return 0;
+    auto const piece = pieceOf(shape, *source);
     if (!piece) return 0;
     // Outward normals of the model faces, in block space before the shape's rotation.
     constexpr std::array<Vec3f, 6> Normals{
@@ -716,7 +798,7 @@ std::optional<MappedQuad> mapQuad(Shape const& shape, int cuboid, std::span<Vec3
     auto const bounds = cuboidBounds(shape, cuboid);
     if (!bounds) return std::nullopt;
     auto const& model = modelOf(shape.kind);
-    auto const& box   = model.cuboids[cuboid];
+    auto const  box   = *cuboidOf(shape, cuboid);
     auto const  piece = *pieceOf(shape, box);
     auto const  real  = boxOf(shape, piece);
 
@@ -768,6 +850,8 @@ std::optional<MappedQuad> mapQuad(Shape const& shape, int cuboid, std::span<Vec3
 
     MappedQuad quad;
     quad.visible = (piece.hidden & bit(face)) == 0;
+    quad.texture = box.texture;
+    quad.tint    = box.tint;
     for (int i = 0; i < 4; ++i) {
         quad.corners[i] = place(shape, box, snapped[i]);
         if (box.ownTextures) {

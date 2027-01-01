@@ -1,17 +1,20 @@
 #include "render/Subject.h"
 
 #include "mod/BetterBlockEntities.h"
+#include "render/BannerArt.h"
 #include "render/GameRenderers.h"
 #include "render/ModelWatch.h"
 
 #include "ll/api/io/Logger.h"
 #include "mc/client/model/geom/Cube.h"
 #include "mc/client/model/geom/ModelPart.h"
+#include "mc/client/model/models/BannerModel.h"
 #include "mc/client/model/models/BedModel.h"
 #include "mc/client/model/models/BellModel.h"
 #include "mc/client/model/models/SkeletonHeadModel.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
+#include "mc/client/renderer/blockactor/BannerRenderer.h"
 #include "mc/client/renderer/blockactor/BedRenderer.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
 #include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
@@ -20,6 +23,7 @@
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/VanillaStates.h"
+#include "mc/world/level/block/actor/BannerBlockActor.h"
 #include "mc/world/level/block/actor/BedBlockActor.h"
 #include "mc/world/level/block/actor/BellBlockActor.h"
 #include "mc/world/level/block/actor/DecoratedPotBlockActor.h"
@@ -157,47 +161,6 @@ differentBoxes(std::initializer_list<ModelPart const*> parts, std::initializer_l
     return found;
 }
 
-// Everything the game tells about the boxes of a model, for the log.
-void logBoxes(char const* what, std::initializer_list<ModelPart const*> parts) {
-    static std::unordered_set<std::string> logged;
-    if (!logged.emplace(what).second) return;
-    int index = 0;
-    for (auto const* part : parts) {
-        auto const &pos = part->mPos.get(), &rot = part->mRot.get();
-        for (auto const& cube : part->mCubes.get()) {
-            auto const& o    = cube.mOrigin.get();
-            auto const& s    = cube.mSize.get();
-            std::string text = fmt::format(
-                "Model {} part {} at {} {} {} turned {} {} {}: box {} {} {} size {} {} {} mirrored {}, uv",
-                what,
-                index,
-                pos.x,
-                pos.y,
-                pos.z,
-                rot.x,
-                rot.y,
-                rot.z,
-                o.x,
-                o.y,
-                o.z,
-                s.x,
-                s.y,
-                s.z,
-                static_cast<bool>(cube.mMirrored)
-            );
-            for (auto const& face : cube.mFaceData.get())
-                text += fmt::format(" [{} {} {} {}]", face.mUV->x, face.mUV->y, face.mUVSize->x, face.mUVSize->y);
-            logger().info(
-                "{} offset {} {}",
-                text,
-                static_cast<int>(part->mTexOffs->x),
-                static_cast<int>(part->mTexOffs->y)
-            );
-        }
-        ++index;
-    }
-}
-
 // ---- parts ----
 
 // The mesher has to put the block into some layer that uses the terrain atlas.
@@ -269,14 +232,9 @@ std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
                 &model.mLeg2.get(),
                 &model.mLeg3.get()
     },
-            {{16, 32, 6}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}}
-        )) {
-        logBoxes(
-            "bed",
-            {&model.mBody.get(), &model.mLeg0.get(), &model.mLeg1.get(), &model.mLeg2.get(), &model.mLeg3.get()}
-        );
+            {{16, 32, 6}, {10, 1, 3}, {10, 1, 3}, {1, 26, 3}, {1, 26, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}}
+        ))
         return refuse("the bed model of this game version is different:" + *boxes);
-    }
     auto const direction = block.getState<int>(VanillaStates::Direction());
     auto const isHead    = block.getState<bool>(VanillaStates::HeadPieceBit());
     if (!direction || *direction < 0 || *direction > 3 || !isHead) return refuse("bed without a direction");
@@ -431,8 +389,33 @@ std::vector<PartPtr> signParts(SignBlockActor& actor, Block const& block) {
     auto const atlas = atlasRect(texture);
     if (!atlas) return {};
     auto shape = core::sign(kind, degrees);
-    if (auto const* placement = placementOf(block)) shape.placement = *placement;
+    if (auto const* placement = placementOf(block)) {
+        shape.placement = *placement;
+        // The matrix says 2/3, but next to each other on a recording the game's board is 3.3% smaller than that.
+        bool const hangs = kind != ModelKind::StandingSign && kind != ModelKind::WallSign;
+        if (!hangs && std::abs(placement->scale() - 2.0f / 3) < 0.002f) shape.placement->resize(0.9672f);
+    }
     return {makePart(block, toCore(actor.mPosition.get()), shape, *atlas)};
+}
+
+// ---- banners ----
+
+std::vector<PartPtr> bannerParts(BannerBlockActor& actor, Block const& block) {
+    // The game draws the first one of every kind; see isReadyToBake().
+    if (placementState(block) == Measured::NotYet) return {};
+    auto const cloth   = atlasRect("bbbe_banner");
+    auto const illager = atlasRect("bbbe_banner_illager");
+    auto const flag    = paintFlag(actor);
+    if (!cloth || !illager || !flag) return {};
+    bool const  standing = block.getTypeName().find("standing") != std::string::npos;
+    int const   turn     = block.getState<int>(VanillaStates::StandingRotation()).value_or(0);
+    float const degrees  = standing ? static_cast<float>(turn) * 22.5f
+                                    : core::degreesOf(wallFacing(block).value_or(core::Horizontal::South));
+    auto        shape    = core::banner(standing ? ModelKind::StandingBanner : ModelKind::WallBanner, degrees, flag);
+    if (auto const* placement = placementOf(block)) shape.placement = *placement;
+    auto part                      = makePart(block, toCore(actor.mPosition.get()), shape, *cloth);
+    part->textures[IllagerTexture] = *illager;
+    return {part};
 }
 
 // ---- decorated pots ----
@@ -478,6 +461,7 @@ bool isReadyToBake(BlockActor const& actor, Block const& block) {
     case BlockActorType::Sign:
     case BlockActorType::HangingSign:
     case BlockActorType::Skull:
+    case BlockActorType::Banner:
         return placementState(block) != Measured::NotYet;
     default:
         return false;
@@ -487,6 +471,13 @@ bool isReadyToBake(BlockActor const& actor, Block const& block) {
 Model* modelToMeasure(BlockActor const& actor, Block const& block) {
     if (actor.mType != BlockActorType::Skull) return nullptr;
     return mobHeadModel(static_cast<SkullBlockActor const&>(actor), block);
+}
+
+ModelPart const* partToMeasure(BlockActor const& actor) {
+    if (actor.mType != BlockActorType::Banner) return nullptr;
+    auto* renderer = rendererFor<BannerRenderer>(BlockActorRendererId::Banner);
+    // The bar is the one part that every banner has and that does not wave.
+    return renderer && renderer->mBannerModel ? &renderer->mBannerModel->mBar.get() : nullptr;
 }
 
 void configureSubjects(Config const& config) { gConfig = config; }
@@ -502,6 +493,7 @@ bool canBeSubject(BlockActor const& actor) {
     case BlockActorType::Sign:
     case BlockActorType::HangingSign:
     case BlockActorType::DecoratedPot:
+    case BlockActorType::Banner:
         return true;
     default:
         return false;
@@ -556,6 +548,10 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
         subject.state.variant = subject.textOnTop && !canHideBoards() ? 1 : 0;
         return subject;
     }
+    case BlockActorType::Banner:
+        if (!gConfig.banners) return std::nullopt;
+        subject.state.variant = flagVariant(static_cast<BannerBlockActor&>(actor));
+        return subject;
     case BlockActorType::DecoratedPot: {
         if (!gConfig.decoratedPots) return std::nullopt;
         auto& pot               = static_cast<DecoratedPotBlockActor&>(actor);
@@ -601,6 +597,8 @@ std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block con
     case BlockActorType::Sign:
     case BlockActorType::HangingSign:
         return signParts(static_cast<SignBlockActor&>(actor), block);
+    case BlockActorType::Banner:
+        return bannerParts(static_cast<BannerBlockActor&>(actor), block);
     case BlockActorType::DecoratedPot:
         return potParts(static_cast<DecoratedPotBlockActor&>(actor), block);
     default:
@@ -611,6 +609,7 @@ std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block con
 void forgetTextures() {
     gAtlas.clear();
     gPackMissing = false;
+    forgetBannerArt();
 }
 
 bool isPackMissing() { return gPackMissing; }

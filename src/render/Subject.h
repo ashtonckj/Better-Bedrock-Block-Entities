@@ -11,6 +11,7 @@ class BlockActor;
 class BlockSource;
 class ChestBlockActor;
 class Model;
+class ModelPart;
 
 namespace bbbe::render {
 
@@ -41,6 +42,9 @@ void configureSubjects(Config const& config);
 
 // The model whose drawing tells where the game puts a head, or nullptr.
 [[nodiscard]] Model* modelToMeasure(BlockActor const& actor, Block const& block);
+
+// For those drawn part by part: a part whose place tells that of the whole.
+[[nodiscard]] ModelPart const* partToMeasure(BlockActor const& actor);
 
 // The terrain atlas was rebuilt, so every texture may have moved.
 void forgetTextures();

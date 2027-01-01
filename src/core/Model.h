@@ -2,8 +2,10 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 // Geometry of the block entity models this mod bakes into terrain. No game headers in here.
 //
@@ -49,6 +51,8 @@ enum class ModelKind : std::uint8_t {
     CeilingHangingSign,  // on two chains
     AttachedHangingSign, // on a chain that narrows towards the top
     DecoratedPot,
+    StandingBanner,
+    WallBanner,
 };
 
 // Horizontal directions in the order of the game's Direction::Type.
@@ -85,16 +89,39 @@ struct Placement {
 
     [[nodiscard]] Vec3f point(Vec3f const& p) const;
     [[nodiscard]] Vec3f direction(Vec3f const& d) const; // normalized
+    [[nodiscard]] float scale() const;                   // 1 if 16 pixels are one block
+
+    void resize(float factor);
+};
+
+struct Tint {
+    float r{1}, g{1}, b{1};
+
+    bool operator==(Tint const&) const = default;
+};
+
+// A rectangle of one color on the cloth of a banner, in pixels from its top left corner as seen from that side.
+struct FlagPiece {
+    std::uint8_t x{}, y{}, width{}, height{};
+    bool         back{};
+    Tint         tint;
+};
+
+struct Flag {
+    Tint                   base; // for the edges
+    std::vector<FlagPiece> pieces;
+    std::uint8_t           texture{};
 };
 
 // What one block contributes to the terrain mesh.
 struct Shape {
-    ModelKind                kind{ModelKind::SingleChest};
-    int                      half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
-    Rotation                 rotation{};
-    Vec3f                    offset{};             // moves the model, in blocks
-    float                    yawSin{0}, yawCos{1}; // turns the finished model around the vertical axis of the block
-    std::optional<Placement> placement{}; // overrides all of the above, except that it still has to be about right
+    ModelKind                   kind{ModelKind::SingleChest};
+    int                         half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
+    Rotation                    rotation{};
+    Vec3f                       offset{};             // moves the model, in blocks
+    float                       yawSin{0}, yawCos{1}; // turns the finished model around the vertical axis of the block
+    std::shared_ptr<Flag const> flag{};               // only for banners
+    std::optional<Placement>    placement{}; // overrides all of the above, except that it still has to be about right
 };
 
 // A head facing north, turned clockwise as seen from above.
@@ -104,11 +131,14 @@ struct Shape {
 inline constexpr int MaxCuboids  = 24;
 inline constexpr int MaxTextures = 5; // of one model, see MappedQuad::texture
 
+// Without the pieces of a flag.
 [[nodiscard]] int cuboidCount(ModelKind kind);
+[[nodiscard]] int cuboidCount(Shape const& shape);
 
 // `degrees` turns clockwise as seen from above, starting from south. Works for all sign kinds.
 [[nodiscard]] Shape sign(ModelKind kind, float degrees);
 [[nodiscard]] float degreesOf(Horizontal facing);
+[[nodiscard]] Shape banner(ModelKind kind, float degrees, std::shared_ptr<Flag const> flag);
 
 // Texture 0 is the clay of the pot, 1 to 4 are its sides in the game's order: back, left, right, front.
 [[nodiscard]] Shape decoratedPot(Horizontal front);
@@ -130,6 +160,7 @@ inline constexpr int MaxTextures = 5; // of one model, see MappedQuad::texture
 struct MappedQuad {
     bool                 visible{}; // false: an interior face that must not be drawn
     std::uint8_t         texture{}; // which of the model's textures
+    Tint                 tint;
     std::array<Vec2f, 4> uv{};      // 0..1 across that texture
     std::array<Vec3f, 4> corners{}; // the final positions in block space
 };

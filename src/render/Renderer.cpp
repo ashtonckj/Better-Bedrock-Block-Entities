@@ -10,6 +10,9 @@
 #include "ll/api/memory/Hook.h"
 #include "ll/api/service/TargetedBedrock.h"
 #include "mc/client/game/ClientInstance.h"
+#include "mc/client/model/geom/ModelPart.h"
+#include "mc/client/model/models/HangingSignModel.h"
+#include "mc/client/model/models/SignModel.h"
 #include "mc/client/network/LegacyClientNetworkHandler.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/client/renderer/Tessellator.h"
@@ -30,13 +33,11 @@
 #include "mc/deps/minecraft_renderer/framebuilder/dragon/RenderMetadata.h"
 #include "mc/deps/minecraft_renderer/renderer/MaterialPtr.h"
 #include "mc/deps/minecraft_renderer/resources/ClientTexture.h"
-#include "mc/deps/nbt/CompoundTag.h"
 #include "mc/network/packet/BlockActorDataPacket.h"
 #include "mc/network/packet/BlockEventPacket.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/block/Block.h"
-#include "mc/world/level/block/actor/BannerBlockActor.h"
 #include "mc/world/level/block/actor/ChestBlockActor.h"
 #include "mc/world/level/block/actor/component/IVanillaRenderBlockActorComponent.h"
 #include "mc/world/level/block/actor/component/IVanillaTickBlockActorComponent.h"
@@ -440,6 +441,9 @@ LL_TYPE_INSTANCE_HOOK(
     int                                   breakingAmount,
     std::optional<dragon::RenderMetadata> metadata
 ) {
+    std::optional<Measurement> measurement;
+    if (auto const* part = partToMeasure(component.getBlockActor()))
+        measurement.emplace(part, context, block, renderPos);
     bool const ask = !tAsked && !alphaLayer && !forcedTexture && breakingAmount <= 0;
     drawWhatIsLeft(ask ? drawOf(region, component, block) : Draw::Vanilla, [&] {
         origin(
@@ -469,7 +473,7 @@ LL_TYPE_INSTANCE_HOOK(
     BaseActorRenderContext& context,
     BlockActorRenderData&   data
 ) {
-    Measurement const measurement(mSignModel.get(), context, data);
+    Measurement const measurement(mSignModel.get(), &mSignModel->mCube.get(), context, data);
     origin(context, data);
 }
 
@@ -482,7 +486,7 @@ LL_TYPE_INSTANCE_HOOK(
     BaseActorRenderContext& context,
     BlockActorRenderData&   data
 ) {
-    Measurement const measurement(mHangingSignModel.get(), context, data);
+    Measurement const measurement(mHangingSignModel.get(), &mHangingSignModel->mBoard.get(), context, data);
     origin(context, data);
 }
 
@@ -497,8 +501,21 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     std::optional<Measurement> measurement;
     if (auto* const model = modelToMeasure(data.entity.getBlockActor(), data.block))
-        measurement.emplace(*model, context, data);
+        measurement.emplace(*model, nullptr, context, data);
     origin(context, data);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    PlacePartHook,
+    ll::memory::HookPriority::Normal,
+    ModelPart,
+    &ModelPart::translateTo,
+    void,
+    Matrix& matrix,
+    float   scale
+) {
+    origin(matrix, scale);
+    notePart(*this, matrix, scale);
 }
 
 // ---- main thread: collecting block entities ----
@@ -648,20 +665,6 @@ LL_TYPE_INSTANCE_HOOK(
     origin(region);
 }
 
-// Banners are not supported yet. This collects what is needed for that: how the game numbers patterns and colors.
-void logBanner(core::Pos const& pos, std::string const& data) {
-    static int  logged = 0;
-    auto* const player = localPlayer();
-    auto* const actor =
-        player ? player->getDimensionBlockSource().getBlockEntity(BlockPos{pos.x, pos.y, pos.z}) : nullptr;
-    if (!actor || actor->mType != BlockActorType::Banner || ++logged > 40) return;
-    auto const& banner = static_cast<BannerBlockActor const&>(*actor);
-    std::string ids;
-    for (std::size_t i = 0; i < banner.mPatterns->size() && i < banner.mColors->size(); ++i)
-        ids += fmt::format(" {}:{}", banner.mPatterns.get()[i], banner.mColors.get()[i]);
-    logger().info("Banner base {} patterns{} data {}", static_cast<int>(banner.mBaseColor), ids, data);
-}
-
 // The server tells clients with these packets that a lid moves, a bell rings or a head is powered. It is the earliest
 // moment to wake up the chunk; without it that would wait for the next turn, which is also what happens if it is
 // missed.
@@ -693,15 +696,9 @@ LL_TYPE_INSTANCE_HOOK(
     std::shared_ptr<BlockActorDataPacket> packet
 ) {
     std::optional<core::Pos> pos;
-    std::string              banner;
-    if (packet) {
-        pos = toCore(packet->mPos.get());
-        if (packet->mData->contains("Patterns")) banner = packet->mData->toSnbt(SnbtFormat::Minimize);
-    }
+    if (packet) pos = toCore(packet->mPos.get());
     origin(source, std::move(packet));
-    if (!pos || !onMainThread()) return;
-    touchColumn(*pos);
-    if (!banner.empty()) logBanner(*pos, banner);
+    if (pos && onMainThread()) touchColumn(*pos);
 }
 
 // tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does
@@ -904,6 +901,7 @@ using AllHooks = HookSet<
     SignRenderHook,
     HangingSignRenderHook,
     HeadRenderHook,
+    PlacePartHook,
     RenderBlockActorHook,
     RenderBlockActorAtHook,
     QueueCameraHook,
