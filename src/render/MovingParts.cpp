@@ -192,6 +192,24 @@ void drawMesh(ScreenContext& screen, Means const& use, std::size_t layer) {
     screen.isDrawingMovingBlock = before;
 }
 
+// Turns the quads from `first` on around, so that they are seen from the other side.
+void turnAround(mce::MeshData& mesh, std::size_t first) {
+    auto const count = mesh.mPositions->size();
+    auto const turn  = [&](auto& values) {
+        if (values.size() != count) return; // not in use
+        for (auto quad = first; quad + 4 <= count; quad += 4) std::swap(values[quad + 1], values[quad + 3]);
+    };
+    turn(mesh.mPositions.get());
+    turn(mesh.mNormals.get());
+    turn(mesh.mTangents.get());
+    turn(mesh.mColors.get());
+    turn(mesh.mBoneId0s.get());
+    for (std::size_t i = 0; i < 3; ++i) turn(mesh.mTextureUVs[i].get());
+    turn(mesh.mPBRTextureIndices.get());
+    turn(mesh.mMERS.get());
+    turn(mesh.mGeoType.get());
+}
+
 // One mesh for everything of a layer, as every draw call costs about as much as the mesh of a whole chest.
 bool drawLayer(ScreenContext& screen, Means const& use, std::vector<Moving> const& queue, std::size_t layer) {
     constexpr std::size_t MaxVertices = 30000; // indices may be 16 bits wide
@@ -210,7 +228,15 @@ bool drawLayer(ScreenContext& screen, Means const& use, std::vector<Moving> cons
                 moving.position.z + static_cast<float>(part->pos.z - first.z)
             };
             BlockPos const pos{part->pos.x, part->pos.y, part->pos.z};
-            if (emitPart(blocks, tessellator, *static_cast<Block const*>(part->block), pos, *part, &target)) continue;
+            auto const&    block = *static_cast<Block const*>(part->block);
+            bool           fine  = emitPart(blocks, tessellator, block, pos, *part, &target);
+            // One can look into an open shulker box, and terrain is only drawn from the front.
+            if (fine && part->shape.kind == core::ModelKind::ShulkerBox) {
+                auto const first = tessellator.mMeshData->mPositions->size();
+                fine             = emitPart(blocks, tessellator, block, pos, *part, &target);
+                if (fine) turnAround(tessellator.mMeshData.get(), first);
+            }
+            if (fine) continue;
             // Leaves the tessellator ready for the next one.
             auto const discarded =
                 tessellator.end(Tessellator::UploadMode::Never, "bbbe", SupplementaryFieldAutoGenerationMode::None);

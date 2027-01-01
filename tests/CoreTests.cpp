@@ -362,6 +362,11 @@ void testMotion() {
         int const   axis = f < 2 ? 1 : f < 4 ? 2 : 0;
         CHECK(near(shut.max[axis] - shut.min[axis], 1) && near(open.max[axis] - open.min[axis], 1.5f));
     }
+    // As in the game the lid of a shulker box does most of its way early and turns once around.
+    Shape const box{ModelKind::ShulkerBox, 0, shulkerRotation(Face::Up)};
+    CHECK(near(extentOf(moving(box, 0.5f)).max.y, 1 + 0.875f / 2));
+    for (float const motion : {0.0f, 1.0f})
+        CHECK(near(movedDirection(moving(box, motion), 0, {0, 0, 1}).z, movedDirection(box, 0, {0, 0, 1}).z));
     // Heads at the start of their motion look as they do at rest.
     for (auto const kind : {ModelKind::DragonHead, ModelKind::PiglinHead}) {
         auto const head = floorHead(kind, 30);
@@ -1066,6 +1071,12 @@ void dump() {
     print("movedouble", moving({ModelKind::DoubleChest, 0, south}, 1), {});
     print("movedouble", moving({ModelKind::DoubleChest, 1, south}, 1), secondHalfOffset(Horizontal::South));
     print("moveshulker", moving({ModelKind::ShulkerBox, 0, shulkerRotation(Face::Up)}, 0.6f), {});
+    for (int i = 1; i < 10; ++i)
+        print(
+            ("lid" + std::to_string(i)).c_str(),
+            moving({ModelKind::ShulkerBox, 0, shulkerRotation(Face::Up)}, static_cast<float>(10 - i) / 10),
+            {}
+        );
     print("movebell", ringing({ModelKind::Bell, 0, bellRotation()}, Horizontal::East, 4), {});
     print("movedragon", moving(floorHead(ModelKind::DragonHead, 22.5f), 3), {});
     print("movepiglin", moving(floorHead(ModelKind::PiglinHead, 180), 2), {});

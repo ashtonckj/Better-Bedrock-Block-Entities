@@ -611,6 +611,12 @@ Vec2f potTexel(ModelFace face, Vec3f const& p) {
 
 constexpr float Pi = 3.14159265f;
 
+// How far a lid is in its movement: the game lets it start fast and slow down towards the end.
+float eased(float openness) {
+    float const closed = 1 - openness;
+    return 1 - closed * closed * closed;
+}
+
 // Changes a cuboid from how it looks at rest to how it looks while the model moves.
 void animate(Cuboid& c, Shape const& shape, int index) {
     switch (shape.kind) {
@@ -621,21 +627,20 @@ void animate(Cuboid& c, Shape const& shape, int index) {
             c.hidden = 0;
             break;
         }
-        float const closed = 1 - shape.motion;
-        c                  = tilted(c, -(1 - closed * closed * closed) * Pi / 2, 0, {0, 7, 15});
+        c = tilted(c, -eased(shape.motion) * Pi / 2, 0, {0, 7, 15});
         if (index == 1) c.hidden = 0;
         break;
     }
     case ModelKind::ShulkerBox: {
-        if (index >= 5) {
-            c.hidden = static_cast<std::uint8_t>(c.hidden & ~bit(Top));
-            break;
-        }
-        if (index == 0) c.hidden = 0;
-        float const angle = shape.motion * 1.5f * Pi, sin = std::sin(angle), cos = std::cos(angle);
+        // The edges where lid and base meet: below the corners of the lid and on the teeth of the base.
+        if (index == 1 || index == 2) c.hidden = static_cast<std::uint8_t>(c.hidden & ~bit(Bottom));
+        if (index >= 6) c.hidden = static_cast<std::uint8_t>(c.hidden & ~bit(Top));
+        if (index >= 5) break;
+        // Half a block up and once around.
+        float const open = eased(shape.motion), angle = -open * 2 * Pi, sin = std::sin(angle), cos = std::cos(angle);
         float const pose[3][4]{
             {cos,  0, sin, 8 - 8 * (cos + sin)},
-            {0,    1, 0,   -8 * shape.motion  },
+            {0,    1, 0,   -8 * open          },
             {-sin, 0, cos, 8 - 8 * (cos - sin)}
         };
         c.posed = true;
