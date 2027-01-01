@@ -1188,6 +1188,10 @@ std::optional<MappedQuad> mapQuad(Shape const& shape, int cuboid, std::span<Vec3
     quad.tint    = box.tint;
     for (int i = 0; i < 4; ++i) {
         quad.corners[i] = place(shape, box, snapped[i]);
+        // The inside of an open shulker box would flicker with the blocks that touch it from outside. The game makes
+        // its model a little smaller as well.
+        if (shape.moving && shape.kind == ModelKind::ShulkerBox)
+            for (int axis = 0; axis < 3; ++axis) quad.corners[i][axis] += (0.5f - quad.corners[i][axis]) * 0.004f;
         if (box.ownTextures) {
             quad.texture = potTexture(face);
             quad.uv[i]   = potTexel(face, snapped[i]);

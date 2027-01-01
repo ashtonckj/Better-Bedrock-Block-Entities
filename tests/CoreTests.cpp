@@ -360,11 +360,16 @@ void testMotion() {
         Shape const box{ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))};
         auto const  shut = extentOf(moving(box, 0)), open = extentOf(moving(box, 1));
         int const   axis = f < 2 ? 1 : f < 4 ? 2 : 0;
-        CHECK(near(shut.max[axis] - shut.min[axis], 1) && near(open.max[axis] - open.min[axis], 1.5f));
+        CHECK(std::abs(shut.max[axis] - shut.min[axis] - 1) < 0.01f);
+        CHECK(std::abs(open.max[axis] - open.min[axis] - 1.5f) < 0.01f);
+        // Nothing lies in the same plane as a neighbor, whose faces would flicker through.
+        for (int a = 0; a < 3; ++a) CHECK(shut.min[a] > 0.001f && shut.max[a] < 0.999f);
+        auto const& attached = f % 2 == 1 ? open.min[axis] : open.max[axis];
+        CHECK(attached > 0.001f && attached < 0.999f);
     }
     // As in the game the lid of a shulker box does most of its way early and turns once around.
     Shape const box{ModelKind::ShulkerBox, 0, shulkerRotation(Face::Up)};
-    CHECK(near(extentOf(moving(box, 0.5f)).max.y, 1 + 0.875f / 2));
+    CHECK(std::abs(extentOf(moving(box, 0.5f)).max.y - (1 + 0.875f / 2)) < 0.01f);
     for (float const motion : {0.0f, 1.0f})
         CHECK(near(movedDirection(moving(box, motion), 0, {0, 0, 1}).z, movedDirection(box, 0, {0, 0, 1}).z));
     // Heads at the start of their motion look as they do at rest.
