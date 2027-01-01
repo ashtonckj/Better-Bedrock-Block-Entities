@@ -1,18 +1,20 @@
 # Better Bedrock Block Entities
 
-<img src="assets/icon.png" alt="Icon" width="96" align="right">
+<img src="https://raw.githubusercontent.com/ashtonckj/Better-Bedrock-Block-Entities/main/assets/icon.png" alt="Icon" width="96" align="right">
 
 More FPS around chests, signs, beds, pistons and other block entities.
 
 Minecraft Bedrock draws each of these blocks one by one, every frame. This mod draws them together with the normal blocks
 around them while they are not moving. They still open, ring and push like before.
 
-![13 FPS without the mod, 144 FPS with it](assets/comparison.jpg)
+![13 FPS without the mod, 144 FPS with it](https://raw.githubusercontent.com/ashtonckj/Better-Bedrock-Block-Entities/main/assets/comparison.jpg)
 
 It is a **client-side** [LeviLamina](https://github.com/LiteLDev/LeviLamina) mod: only you need it, not the server, and it
 never changes your world.
 
 ## Supported blocks
+
+![All supported blocks](https://raw.githubusercontent.com/ashtonckj/Better-Bedrock-Block-Entities/main/assets/blocks.jpg)
 
 - Chests, trapped chests, copper chests, ender chests and shulker boxes
 - Signs, hanging signs and banners
@@ -61,4 +63,4 @@ xmake
 
 ## License
 
-[MIT](LICENSE). Not an official Minecraft product, and not approved by or associated with Mojang or Microsoft.
+[MIT](https://github.com/ashtonckj/Better-Bedrock-Block-Entities/blob/main/LICENSE). Not an official Minecraft product, and not approved by or associated with Mojang or Microsoft.
