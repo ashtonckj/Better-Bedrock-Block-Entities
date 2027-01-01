@@ -6,9 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <memory>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -127,6 +127,9 @@ void testQuads() {
               ModelKind::AttachedHangingSign})
             shapes.push_back(sign(kind, degreesOf(facing) + (kind == ModelKind::StandingSign ? 22.5f : 0)));
         shapes.push_back(decoratedPot(facing));
+        for (auto const kind :
+             {ModelKind::StandingGolem, ModelKind::SittingGolem, ModelKind::RunningGolem, ModelKind::StarGolem})
+            shapes.push_back(golem(kind, facing));
     }
     for (auto const& shape : shapes) {
         for (int c = 0; c < cuboidCount(shape); ++c) {
@@ -287,12 +290,27 @@ void testSignsAndPots() {
     CHECK(near(extentOf(pot).max.y, 20.0f / 16 - 0.1f / 16));
 }
 
+void testGolems() {
+    for (auto const kind :
+         {ModelKind::StandingGolem, ModelKind::SittingGolem, ModelKind::RunningGolem, ModelKind::StarGolem}) {
+        auto const box = extentOf(golem(kind, Horizontal::South));
+        CHECK(box.min.y > -0.05f && box.min.y < 0.12f); // stands or sits on the ground
+        CHECK(box.max.y > 1.2f && box.max.y < 1.51f);
+    }
+    auto const sitting = extentOf(golem(ModelKind::SittingGolem, Horizontal::South));
+    auto const star    = extentOf(golem(ModelKind::StarGolem, Horizontal::South));
+    auto const upright = extentOf(golem(ModelKind::StandingGolem, Horizontal::South));
+    CHECK(sitting.max.y < upright.max.y - 0.2f);                           // lower
+    CHECK(star.max.x - star.min.x > upright.max.x - upright.min.x + 0.1f); // arms stretched out
+    CHECK(near(movedDirection(golem(ModelKind::StandingGolem, Horizontal::West), 1, {0, 0, -1}).x, -1));
+}
+
 void testBanners() {
-    // Plain cloth is one piece per side, whatever is painted on with no cover at all.
+    // Plain cloth is one piece per side and edge, whatever is painted on with no cover at all.
     FlagPattern const nothing;
     Tint const        red{0.7f, 0.2f, 0.1f}, white{1, 1, 1};
     FlagLayer const   invisible{&nothing, red};
-    CHECK(cutFlag(white, {}).size() == 2 && cutFlag(white, {&invisible, 1}).size() == 2);
+    CHECK(cutFlag(white, {}).size() == 6 && cutFlag(white, {&invisible, 1}).size() == 6);
 
     // A stripe on the left as seen from the front, and with it on the right as seen from behind.
     FlagPattern stripe;
@@ -304,12 +322,14 @@ void testBanners() {
     FlagLayer const layer{&stripe, red};
     auto            flag = std::make_shared<Flag>();
     flag->pieces         = cutFlag(white, {&layer, 1});
-    CHECK(flag->pieces.size() == 4);
+    CHECK(flag->pieces.size() == 4 + 2 + 2 * 2);
     auto const shape = banner(ModelKind::StandingBanner, 0, flag);
-    CHECK(cuboidCount(shape) == cuboidCount(ModelKind::StandingBanner) + 4);
+    CHECK(cuboidCount(shape) == cuboidCount(ModelKind::StandingBanner) + 10);
     float redLeft = 9, redRight = -9, area[2]{};
+    int   index = 0;
     for (int c = cuboidCount(ModelKind::StandingBanner); c < cuboidCount(shape); ++c) {
-        int visible = 0;
+        int        visible = 0;
+        auto const side    = flag->pieces[static_cast<std::size_t>(index++)].side;
         for (auto const& face : facesOf(*cuboidBounds(shape, c))) {
             auto const quad = mapQuad(shape, c, face, 1e-3f);
             CHECK(quad.has_value());
@@ -322,12 +342,15 @@ void testBanners() {
                 if (quad->tint.g > 0.5f) continue;
                 redLeft = std::min(redLeft, quad->corners[i].x), redRight = std::max(redRight, quad->corners[i].x);
             }
-            area[low * 64 >= 21.9f] += (high - low) * (bottom - top) * 64 * 64;
+            if (side == FlagSide::Front || side == FlagSide::Back)
+                area[side == FlagSide::Back] += (high - low) * (bottom - top) * 64 * 64;
         }
         CHECK(visible == 1);
     }
-    CHECK(near(redLeft, 0.5f - 10.0f / 24) && near(redRight, 0.5f - 4.0f / 24)); // the same place from both sides
-    CHECK(std::abs(area[0] - 800) < 0.1f && std::abs(area[1] - 800) < 0.1f);     // all of both sides, once
+    float const pixel = 0.643f / 16;
+    CHECK(near(redLeft, 0.5f - 10 * pixel) && near(redRight, 0.5f - 3.95f * pixel)); // the same place from both sides
+    // All of both sides, with just enough overlap to hide rounding.
+    for (float const a : area) CHECK(a > 800.5f && a < 806);
 
     // Something as busy as a gradient is simplified rather than cut into single pixels.
     FlagPattern noise;
@@ -824,6 +847,11 @@ void dump() {
         print(("hang" + std::to_string(f + 4)).c_str(), sign(ModelKind::CeilingHangingSign, degreesOf(facing)), {});
         print(("hangv" + name).c_str(), sign(ModelKind::AttachedHangingSign, static_cast<float>(f) * 22.5f), {});
         print(("pot" + name).c_str(), decoratedPot(facing), {});
+        print(
+            ("golem" + name).c_str(),
+            golem(static_cast<ModelKind>(static_cast<int>(ModelKind::StandingGolem) + f), Horizontal::South),
+            {}
+        );
     }
     // Banners from a file written by the preview script: name, kind, degrees, base, layers with color and cover.
     if (auto* const file = std::fopen("banners.bin", "rb")) {
@@ -836,7 +864,8 @@ void dump() {
             std::vector<FlagPattern> patterns;
             std::vector<FlagLayer>   layers;
             (void)std::fread(head, 4, 2, file), (void)std::fread(&degrees, 4, 1, file);
-            (void)std::fread(&flag->base, 4, 3, file);
+            Tint base;
+            (void)std::fread(&base, 4, 3, file);
             patterns.resize(static_cast<std::size_t>(head[1]));
             for (auto& pattern : patterns) {
                 FlagLayer layer{&pattern, {}};
@@ -844,7 +873,7 @@ void dump() {
                 (void)std::fread(pattern.cover.data(), 1, pattern.cover.size(), file);
                 layers.push_back(layer);
             }
-            flag->pieces = cutFlag(flag->base, layers);
+            flag->pieces = cutFlag(base, layers);
             std::fprintf(stderr, "banner %d: %zu pieces\n", b, flag->pieces.size());
             print(
                 ("flag" + std::to_string(b)).c_str(),
@@ -881,6 +910,7 @@ int main(int argc, char** argv) {
     testBedsBellsAndHeads();
     testSignsAndPots();
     testBanners();
+    testGolems();
     testShulkerHasNoOverlap();
     testVariant();
     testRetry();

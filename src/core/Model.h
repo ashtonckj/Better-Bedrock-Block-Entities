@@ -53,6 +53,10 @@ enum class ModelKind : std::uint8_t {
     DecoratedPot,
     StandingBanner,
     WallBanner,
+    StandingGolem,
+    SittingGolem,
+    RunningGolem,
+    StarGolem,
 };
 
 // Horizontal directions in the order of the game's Direction::Type.
@@ -141,6 +145,9 @@ inline constexpr int MaxTextures = 5; // of one model, see MappedQuad::texture
 [[nodiscard]] Shape sign(ModelKind kind, float degrees);
 [[nodiscard]] float degreesOf(Horizontal facing);
 [[nodiscard]] Shape banner(ModelKind kind, float degrees, std::shared_ptr<Flag const> flag);
+
+// A copper golem statue.
+[[nodiscard]] Shape golem(ModelKind kind, Horizontal facing);
 
 // Texture 0 is the clay of the pot, 1 to 4 are its sides in the game's order: back, left, right, front.
 [[nodiscard]] Shape decoratedPot(Horizontal front);

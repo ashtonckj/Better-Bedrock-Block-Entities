@@ -34,6 +34,8 @@ struct Cuboid {
     bool         ownTextures{}; // the faces of the body of a pot, see potTexel()
     std::uint8_t texture{};
     Tint         tint{};
+    bool         posed{}; // moved by `pose`, in model space, instead of the tilt
+    float        pose[3][4]{};
 };
 
 struct Model {
@@ -366,8 +368,147 @@ Cuboid flagCuboid(FlagPiece const& piece, std::uint8_t texture) {
     return cloth;
 }
 
-constexpr Model const& modelOf(ModelKind kind) {
+// ---- copper golem statues ----
+
+// These are the four geometry files of the vanilla resource pack, in their own terms: y points up from the feet.
+struct GolemCube {
+    Vec3f origin, size;
+    float u, v;
+    float inflate{};
+    Vec3f pivot{}, degrees{};
+    Vec3f bonePivot{}, boneDegrees{};
+};
+
+struct Pose {
+    float m[3][4]{
+        {1, 0, 0, 0},
+        {0, 1, 0, 0},
+        {0, 0, 1, 0}
+    };
+};
+
+// First `b`, then `a`.
+Pose combined(Pose const& a, Pose const& b) {
+    Pose out;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c) {
+            out.m[r][c] = c == 3 ? a.m[r][3] : 0;
+            for (int k = 0; k < 3; ++k) out.m[r][c] += a.m[r][k] * b.m[k][c];
+        }
+    return out;
+}
+
+Pose turnAround(Vec3f pivot, Vec3f degrees) {
+    Pose result;
+    for (int axis = 0; axis < 3; ++axis) { // x first
+        float const radians = degrees[axis] * 3.14159265f / 180, s = std::sin(radians), k = std::cos(radians);
+        int const   a = (axis + 1) % 3, b = (axis + 2) % 3;
+        Pose        turn;
+        turn.m[a][a] = k, turn.m[a][b] = -s, turn.m[b][a] = s, turn.m[b][b] = k;
+        result = combined(turn, result);
+    }
+    for (int r = 0; r < 3; ++r)
+        result.m[r][3] = pivot[r] - result.m[r][0] * pivot.x - result.m[r][1] * pivot.y - result.m[r][2] * pivot.z;
+    return result;
+}
+
+Model golemModel(std::initializer_list<GolemCube> cubes) {
+    Model model{
+        {},
+        0,
+        {64, 64},
+        -1,
+        1,
+        {0, 16, 0}
+    };
+    auto const flipped = [](Vec3f const& p) { return Vec3f{p.x, 24 - p.y, p.z}; };
+    auto const isSet   = [](Vec3f const& v) { return v.x != 0 || v.y != 0 || v.z != 0; };
+    for (auto const& cube : cubes) {
+        Vec3f const min{cube.origin.x, 24 - cube.origin.y - cube.size.y, cube.origin.z};
+        auto        c    = inflated(whole(min, cube.size, cube.u, cube.v), cube.inflate);
+        auto const  pose = combined(
+            turnAround(flipped(cube.bonePivot), cube.boneDegrees),
+            turnAround(flipped(cube.pivot), cube.degrees)
+        );
+        c.posed = isSet(cube.degrees) || isSet(cube.boneDegrees);
+        for (int r = 0; r < 3; ++r) std::copy_n(pose.m[r], 4, c.pose[r]);
+        model.cuboids[static_cast<std::size_t>(model.count++)] = c;
+    }
+    return model;
+}
+
+Model const StandingGolem = golemModel({
+    {{-4, 5, -3}, {8, 6, 6}, 0, 15},
+    {{-4, 11, -5}, {8, 5, 10}, 0, 0},
+    {{-1, 10, -6}, {2, 3, 2}, 56, 0},
+    {{-1, 16, -1}, {2, 4, 2}, 37, 8, -0.01f},
+    {{-2, 20, -2}, {4, 4, 4}, 37, 0, -0.01f},
+    {{-7, 2, -2}, {3, 10, 4}, 36, 16},
+    {{4, 2, -2}, {3, 10, 4}, 50, 16},
+    {{-3.9f, 0, -1.99f}, {4, 5, 4}, 0, 27},
+    {{-0.1f, 0, -2}, {4, 5, 4}, 16, 27},
+});
+
+Model const SittingGolem = golemModel({
+    {{-3, 6, -2.2f}, {6, 1, 6}, 3, 19},
+    {{-4, 0, -1.2f}, {8, 6, 6}, 0, 15},
+    {{-4, 1, -4.2f}, {8, 6, 3}, 3, 18, 0, {0, 4, -2}, {0, 0, -180}},
+    {{-1, 12, -1.175f}, {2, 4, 2}, 37, 8},
+    {{-2, 16, -2.175f}, {4, 4, 4}, 37, 0},
+    {{-4, 7, -5.2f}, {8, 5, 10}, 0, 0},
+    {{-1, 6, -6.2f}, {2, 3, 2}, 56, 0},
+    {{-7.075f, -0.516f, -1.3518f},
+     {3, 10, 4},
+     36, 16,
+     0, {-4, 8.51073f, 0.6448f},
+     {-60, 0, 0},
+     {-4, 8.6f, 0.525f},
+     {25, 0, 0}},
+    {{4.075f, -0.35426f, -1.35548f},
+     {3, 10, 4},
+     50, 16,
+     0, {4, 8.60145f, 0.54417f},
+     {-60, 0, 0},
+     {4, 8.6f, 0.625f},
+     {25, 0, 0}},
+    {{-4.05f, -1.975f, -1}, {4, 5, 4}, 0, 27, 0, {-2.05f, 4, -1}, {-90, 0, 0}},
+    {{0.05f, -1.975f, -1}, {4, 5, 4}, 16, 27, 0, {2.05f, 4, -1}, {-90, 0, 0}},
+});
+
+Model const RunningGolem = golemModel({
+    {{-4, 4.8f, -3}, {8, 6, 6}, 0, 15, 0, {0, 4.8f, 0.5f}, {6.92217f, 4.59656f, -3.86389f}},
+    {{-4.3f, 10.6f, -7}, {8, 5, 10}, 0, 0},
+    {{-1.3f, 9.6f, -8}, {2, 3, 2}, 56, 0},
+    {{-1.3f, 15.6f, -3}, {2, 4, 2}, 37, 8, -0.01f},
+    {{-2.3f, 19.6f, -4}, {4, 4, 4}, 37, 0, -0.01f},
+    {{-7.4f, 2, -3}, {3, 10, 4}, 36, 16, 0, {-4.4f, 11, -1}, {57.5f, 0, 0}},
+    {{3.6f, 2, -2}, {3, 10, 4}, 50, 16, 0, {3.6f, 11, 0}, {-50, 0, 0}},
+    {{-3.9f, 0, -1.99f}, {4, 5, 4}, 0, 27, 0, {-2, 5, -0.9f}, {-50, 0, 0}},
+    {{-0.1f, 0, -2}, {4, 5, 4}, 16, 27, 0, {2, 5, 0}, {45, 0, 0}},
+});
+
+Model const StarGolem = golemModel({
+    {{-4, 5, -3}, {8, 6, 6}, 0, 15},
+    {{-4, 11, -5}, {8, 5, 10}, 0, 0},
+    {{-1, 10, -6}, {2, 3, 2}, 56, 0},
+    {{-1, 16, -1}, {2, 4, 2}, 37, 8, -0.01f},
+    {{-2, 20, -2}, {4, 4, 4}, 37, 0, -0.01f},
+    {{-4.5f, 5, -2}, {3, 10, 4}, 36, 16, 0, {-3, 10, 0}, {0, 0, 110}},
+    {{1.5f, 5, -2}, {3, 10, 4}, 50, 16, 0, {3, 10, 0}, {0, 0, -110}},
+    {{-4.65f, 0.5f, -1.99f}, {4, 5, 4}, 0, 27, 0, {-2.65f, 3, 0.01f}, {0, 0, 15}},
+    {{0.65f, 0.5f, -2}, {4, 5, 4}, 16, 27, 0, {2.65f, 3, 0}, {0, 0, -15}},
+});
+
+Model const& modelOf(ModelKind kind) {
     switch (kind) {
+    case ModelKind::StandingGolem:
+        return StandingGolem;
+    case ModelKind::SittingGolem:
+        return SittingGolem;
+    case ModelKind::RunningGolem:
+        return RunningGolem;
+    case ModelKind::StarGolem:
+        return StarGolem;
     case ModelKind::StandingBanner:
         return StandingBanner;
     case ModelKind::WallBanner:
@@ -524,6 +665,11 @@ Box standIn(Box box) {
 }
 
 Vec3f tiltedDirection(Cuboid const& c, Vec3f const& d) {
+    if (c.posed) {
+        Vec3f out;
+        for (int r = 0; r < 3; ++r) out[r] = c.pose[r][0] * d.x + c.pose[r][1] * d.y + c.pose[r][2] * d.z;
+        return out;
+    }
     if (c.tilt == 0) return d;
     float const s = std::sin(c.tilt), k = std::cos(c.tilt);
     if (c.tiltAxis == 0) return {d.x, d.y * k - d.z * s, d.y * s + d.z * k};
@@ -536,7 +682,7 @@ Vec3f yawed(Shape const& shape, Vec3f const& d) {
 }
 
 bool needsStandIn(Cuboid const& c, Box const& box) {
-    if (c.tilt != 0) return true;
+    if (c.tilt != 0 || c.posed) return true;
     for (int axis = 0; axis < 3; ++axis)
         if (box.min[axis] < -0.001f || box.max[axis] > 1.001f || box.max[axis] - box.min[axis] < 0.001f) return true;
     return false;
@@ -544,8 +690,14 @@ bool needsStandIn(Cuboid const& c, Box const& box) {
 
 // The final place of a model point.
 Vec3f place(Shape const& shape, Cuboid const& c, Vec3f const& model) {
-    auto const  t = tiltedDirection(c, {model.x - c.pivot.x, model.y - c.pivot.y, model.z - c.pivot.z});
-    Vec3f const m{t.x + c.pivot.x, t.y + c.pivot.y, t.z + c.pivot.z};
+    Vec3f m;
+    if (c.posed) {
+        auto const t = tiltedDirection(c, model);
+        m            = {t.x + c.pose[0][3], t.y + c.pose[1][3], t.z + c.pose[2][3]};
+    } else {
+        auto const t = tiltedDirection(c, {model.x - c.pivot.x, model.y - c.pivot.y, model.z - c.pivot.z});
+        m            = {t.x + c.pivot.x, t.y + c.pivot.y, t.z + c.pivot.z};
+    }
     if (shape.placement) return shape.placement->point(m);
     auto const b = toBlock(shape, m);
     auto const p = yawed(shape, {b.x - 0.5f, b.y, b.z - 0.5f});
@@ -722,6 +874,14 @@ Shape banner(ModelKind kind, float degrees, std::shared_ptr<Flag const> flag) {
     // The one on a wall reaches far into the block below.
     shape.offset = kind == ModelKind::WallBanner ? Vec3f{0, -0.981f, -0.4375f} : Vec3f{0, -0.033f, 0};
     shape.flag   = std::move(flag);
+    return shape;
+}
+
+Shape golem(ModelKind kind, Horizontal facing) {
+    Shape       shape{kind, 0, headRotation()};
+    float const radians = (degreesOf(facing) + 180) * 3.14159265f / 180; // the model looks north
+    shape.yawSin        = std::sin(radians);
+    shape.yawCos        = std::cos(radians);
     return shape;
 }
 

@@ -25,7 +25,8 @@ is shared with that mod.
 | Decorated pots with their designs                 | Yes                |
 | Beds, all colors                                  | Yes                |
 | Banners with all patterns                         | Yes                |
-| Copper golem statues, enchanting tables, ...      | Not yet, vanilla   |
+| Copper golem statues in all poses                 | Yes                |
+| Enchanting tables, lecterns, campfires, ...       | No, vanilla        |
 
 ## Requirements
 
@@ -58,21 +59,22 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 
 `mods/BetterBedrockBlockEntities/config/config.json`, read when the game starts:
 
-| Option            | Default | Meaning                                                                               |
-| ----------------- | ------- | ------------------------------------------------------------------------------------- |
-| `enabled`         | `true`  | The same switch as `/bbbe on` and `/bbbe off`                                         |
-| `chests`          | `true`  | Normal, trapped and copper chests                                                     |
-| `enderChests`     | `true`  | Ender chests                                                                          |
-| `shulkerBoxes`    | `true`  | Shulker boxes                                                                         |
-| `beds`            | `true`  | Beds                                                                                  |
-| `bells`           | `true`  | Bells                                                                                 |
-| `heads`           | `true`  | Heads and skulls of all kinds                                                         |
-| `signs`           | `true`  | Signs and hanging signs; text is still drawn by the game                              |
-| `decoratedPots`   | `true`  | Decorated pots                                                                        |
-| `banners`         | `true`  | Banners                                                                               |
-| `animations`      | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
-| `skipIdleTicks`   | `true`  | Skips most client-side updates of baked block entities, which only move lids and such |
-| `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
+| Option               | Default | Meaning                                                                               |
+| -------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `enabled`            | `true`  | The same switch as `/bbbe on` and `/bbbe off`                                         |
+| `chests`             | `true`  | Normal, trapped and copper chests                                                     |
+| `enderChests`        | `true`  | Ender chests                                                                          |
+| `shulkerBoxes`       | `true`  | Shulker boxes                                                                         |
+| `beds`               | `true`  | Beds                                                                                  |
+| `bells`              | `true`  | Bells                                                                                 |
+| `heads`              | `true`  | Heads and skulls of all kinds                                                         |
+| `signs`              | `true`  | Signs and hanging signs; text is still drawn by the game                              |
+| `decoratedPots`      | `true`  | Decorated pots                                                                        |
+| `banners`            | `true`  | Banners                                                                               |
+| `copperGolemStatues` | `true`  | Copper golem statues                                                                  |
+| `animations`         | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
+| `skipIdleTicks`      | `true`  | Skips most client-side updates of baked block entities, which only move lids and such |
+| `rebuildsPerTick`    | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
 
 ## Known limits
 

@@ -244,6 +244,18 @@
         "bbbe_hanging_sign_poplar": {
             "textures": "textures/entity/poplar_hanging_sign"
         },
+        "bbbe_copper_golem_default": {
+            "textures": "textures/entity/copper_golem/copper_golem"
+        },
+        "bbbe_copper_golem_exposed": {
+            "textures": "textures/entity/copper_golem/copper_golem_exposed"
+        },
+        "bbbe_copper_golem_weathered": {
+            "textures": "textures/entity/copper_golem/copper_golem_weathered"
+        },
+        "bbbe_copper_golem_oxidized": {
+            "textures": "textures/entity/copper_golem/copper_golem_oxidized"
+        },
         "bbbe_pot_base": {
             "textures": "textures/blocks/decorated_pot_base"
         },

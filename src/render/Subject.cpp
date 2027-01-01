@@ -10,11 +10,13 @@
 #include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/BedModel.h"
 #include "mc/client/model/models/BellModel.h"
+#include "mc/client/model/models/SerializedActorModel.h"
 #include "mc/client/model/models/SkeletonHeadModel.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/blockactor/BedRenderer.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
+#include "mc/client/renderer/blockactor/CopperGolemStatueRenderer.h"
 #include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
 #include "mc/client/renderer/texture/TextureUVCoordinateSet.h"
 #include "mc/deps/core/resource/ResourceLocation.h"
@@ -25,6 +27,7 @@
 #include "mc/world/level/block/actor/BedBlockActor.h"
 #include "mc/world/level/block/actor/BellBlockActor.h"
 #include "mc/world/level/block/actor/DecoratedPotBlockActor.h"
+#include "mc/world/level/block/actor/SerializedActorBlockActor.h"
 #include "mc/world/level/block/actor/ShulkerBoxBlockActor.h"
 #include "mc/world/level/block/actor/SignBlockActor.h"
 #include "mc/world/level/block/actor/SkullBlockActor.h"
@@ -444,6 +447,43 @@ std::vector<PartPtr> potParts(DecoratedPotBlockActor& actor, Block const& block)
     return {part};
 }
 
+// ---- copper golem statues ----
+
+constexpr ModelKind
+    GolemPoses[]{ModelKind::StandingGolem, ModelKind::SittingGolem, ModelKind::RunningGolem, ModelKind::StarGolem};
+
+std::optional<std::size_t> golemPose(BlockActor const& actor) {
+    int const pose = static_cast<SerializedActorBlockActor const&>(actor).mPose;
+    if (pose < 0 || pose >= static_cast<int>(std::size(GolemPoses))) return std::nullopt;
+    return static_cast<std::size_t>(pose);
+}
+
+std::vector<PartPtr> golemParts(BlockActor& actor, Block const& block) {
+    // The game draws the first one of every kind; see isReadyToBake().
+    if (placementState(block) == Measured::NotYet) return {};
+    auto const pose = golemPose(actor);
+    if (!pose) return refuse("copper golem statue in an unknown pose");
+    auto const atlas = atlasRect("bbbe_copper_golem_" + oxidationOf(block.getTypeName()));
+    if (!atlas) return {};
+    auto const direction = block.getState<Direction::Type>(BuiltInBlockStates::CardinalDirection());
+    int const  facing    = direction ? static_cast<int>(*direction) & 3 : 0;
+    auto       shape     = core::golem(GolemPoses[*pose], static_cast<core::Horizontal>(facing));
+    if (auto const* placement = placementOf(block)) {
+        // Only if the feet are in the middle of the block, near the ground. The model may be built in another way.
+        auto const feet = placement->point({0, 24, 0});
+        if (std::abs(feet.x - 0.5f) < 0.1f && std::abs(feet.z - 0.5f) < 0.1f && std::abs(feet.y) < 0.2f)
+            shape.placement = *placement;
+    }
+    return {makePart(block, toCore(actor.mPosition.get()), shape, *atlas)};
+}
+
+Model* golemModel(BlockActor const& actor) {
+    auto*      renderer = rendererFor<CopperGolemStatueRenderer>(BlockActorRendererId::CopperGolemStatue);
+    auto const pose     = golemPose(actor);
+    if (!renderer || !pose || *pose >= renderer->mModels->size()) return nullptr;
+    return &renderer->mModels.get()[*pose];
+}
+
 // The game's model of a head, if it is one that can be measured.
 Model* mobHeadModel(SkullBlockActor const& actor, Block const& block) {
     auto const* type     = headTypeOf(actor, block);
@@ -459,6 +499,7 @@ bool isReadyToBake(BlockActor const& actor, Block const& block) {
     case BlockActorType::Sign:
     case BlockActorType::HangingSign:
     case BlockActorType::Skull:
+    case BlockActorType::CopperGolemStatue:
         return placementState(block) != Measured::NotYet;
     default:
         return false;
@@ -469,6 +510,8 @@ Model* modelToMeasure(BlockActor const& actor, Block const& block) {
     switch (actor.mType) {
     case BlockActorType::Skull:
         return mobHeadModel(static_cast<SkullBlockActor const&>(actor), block);
+    case BlockActorType::CopperGolemStatue:
+        return golemModel(actor);
     default:
         return nullptr;
     }
@@ -488,6 +531,7 @@ bool canBeSubject(BlockActor const& actor) {
     case BlockActorType::HangingSign:
     case BlockActorType::DecoratedPot:
     case BlockActorType::Banner:
+    case BlockActorType::CopperGolemStatue:
         return true;
     default:
         return false;
@@ -546,6 +590,11 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
         if (!gConfig.banners) return std::nullopt;
         subject.state.variant = flagVariant(static_cast<BannerBlockActor&>(actor));
         return subject;
+    case BlockActorType::CopperGolemStatue:
+        if (!gConfig.copperGolemStatues) return std::nullopt;
+        subject.state.variant =
+            static_cast<std::uint32_t>(static_cast<int>(static_cast<SerializedActorBlockActor&>(actor).mPose));
+        return subject;
     case BlockActorType::DecoratedPot: {
         if (!gConfig.decoratedPots) return std::nullopt;
         auto& pot               = static_cast<DecoratedPotBlockActor&>(actor);
@@ -593,6 +642,8 @@ std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block con
         return signParts(static_cast<SignBlockActor&>(actor), block);
     case BlockActorType::Banner:
         return bannerParts(static_cast<BannerBlockActor&>(actor), block);
+    case BlockActorType::CopperGolemStatue:
+        return golemParts(actor, block);
     case BlockActorType::DecoratedPot:
         return potParts(static_cast<DecoratedPotBlockActor&>(actor), block);
     default:
