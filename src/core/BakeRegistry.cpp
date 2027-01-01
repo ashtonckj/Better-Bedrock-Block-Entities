@@ -6,7 +6,9 @@ bool BakeRegistry::isResting(ActorState const& state) const {
     auto const it = mRecords.find(state.actor);
     if (it == mRecords.end()) return false;
     auto const& record = it->second;
-    if (record.parts.empty() || !(record.pos == state.pos) || record.paired != state.paired) return false;
+    if (record.parts.empty() || !(record.pos == state.pos) || record.paired != state.paired
+        || record.variant != state.variant)
+        return false;
     return std::all_of(record.parts.begin(), record.parts.end(), [](auto const& part) {
         return part->onScreen.load() != 0 && part->wanted.load();
     });
@@ -27,19 +29,21 @@ bool BakeRegistry::update(Record& record, bool animating, std::int64_t now) {
             record.lastRequest = now;
             request(part->pos, true);
         }
-        auto const bakedAt  = part->bakedAt.load();
-        baked               = baked && bakedAt != 0;
-        bool const onScreen = mReportsScreen.load() ? part->onScreen.load() != 0
-                                                    : bakedAt != 0 && now - bakedAt >= settings.fallbackMs;
-        all                 = all && onScreen;
-        covered             = covered || onScreen || isCovered(part->pos);
+        auto const bakedAt = part->bakedAt.load();
+        baked              = baked && bakedAt != 0;
+        bool const onScreen =
+            mReportsScreen.load() ? part->onScreen.load() != 0 : bakedAt != 0 && now - bakedAt >= settings.fallbackMs;
+        all     = all && onScreen;
+        covered = covered || onScreen || isCovered(part->pos);
     }
 
     if (wanted) {
         if (baked) {
             record.attempts = 0;
-        } else if (record.attempts == 0
-                   || (record.attempts < settings.maxAttempts && now - record.lastRequest >= settings.retryMs)) {
+        } else if (
+            record.attempts == 0
+            || (record.attempts < settings.maxAttempts && now - record.lastRequest >= settings.retryMs)
+        ) {
             ++record.attempts;
             record.lastRequest = now;
             for (auto const& part : record.parts) {
@@ -108,6 +112,11 @@ bool BakeRegistry::shown(Pos const& subChunk, void const* geometry) {
     return any;
 }
 
+bool BakeRegistry::isAnythingShown() const {
+    std::lock_guard const guard(mScreenMutex);
+    return !mShownParts.empty();
+}
+
 bool BakeRegistry::isCovered(Pos const& pos) const {
     std::lock_guard const guard(mScreenMutex);
     return mShownParts.contains(pos);
@@ -144,7 +153,7 @@ void BakeRegistry::retire(Record& record) {
 
 void BakeRegistry::request(Pos const& block, bool urgent) {
     auto& entry = mRebuilds.try_emplace(subChunkOf(block), false).first->second;
-    entry       = entry || urgent;
+    entry       = entry || (urgent && !settings.gentle);
 }
 
 std::vector<RebuildRequest> BakeRegistry::takeRebuilds(std::size_t limit) {
@@ -187,6 +196,14 @@ void BakeRegistry::releaseAll() {
     mRecords.clear();
 }
 
+void BakeRegistry::releaseGradually() {
+    std::lock_guard const guard(mRecordMutex);
+    mResting.clear();
+    for (auto& [actor, record] : mRecords)
+        for (auto const& part : record.parts)
+            if (part->wanted.exchange(false)) request(part->pos, false);
+}
+
 void BakeRegistry::clear() {
     std::lock_guard const guard(mRecordMutex);
     mRecords.clear();
@@ -212,7 +229,9 @@ Counts BakeRegistry::counts() {
     for (auto const& [actor, record] : mRecords) {
         if (record.parts.empty()) {
             ++result.unsupported;
-        } else if (std::all_of(record.parts.begin(), record.parts.end(), [](auto& p) { return p->bakedAt.load() != 0; })) {
+        } else if (std::all_of(record.parts.begin(), record.parts.end(), [](auto& p) {
+                       return p->bakedAt.load() != 0;
+                   })) {
             ++result.baked;
         } else if (record.attempts >= settings.maxAttempts) {
             ++result.givenUp;

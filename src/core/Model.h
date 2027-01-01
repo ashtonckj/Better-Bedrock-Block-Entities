@@ -33,8 +33,23 @@ struct Box {
     Vec3f min, max;
 };
 
-enum class ModelKind : std::uint8_t { SingleChest, DoubleChest, ShulkerBox, Bed, Bell, MobHead, PlayerHead, DragonHead, PiglinHead };
-inline constexpr int ModelKindCount = 9;
+enum class ModelKind : std::uint8_t {
+    SingleChest,
+    DoubleChest,
+    ShulkerBox,
+    Bed,
+    Bell,
+    MobHead,
+    PlayerHead,
+    DragonHead,
+    PiglinHead,
+    StandingSign,
+    WallSign,
+    WallHangingSign,     // on a plank
+    CeilingHangingSign,  // on two chains
+    AttachedHangingSign, // on a chain that narrows towards the top
+    DecoratedPot,
+};
 
 // Horizontal directions in the order of the game's Direction::Type.
 enum class Horizontal : std::uint8_t { South = 0, West = 1, North = 2, East = 3 };
@@ -69,17 +84,25 @@ struct Shape {
     ModelKind kind{ModelKind::SingleChest};
     int       half{0}; // DoubleChest: see halfOf(); Bed: 0 is the head end
     Rotation  rotation{};
-    Vec3f     offset{};               // moves the model, in blocks
-    float     yawSin{0}, yawCos{1};   // turns the finished model around the vertical axis of the block
+    Vec3f     offset{};             // moves the model, in blocks
+    float     yawSin{0}, yawCos{1}; // turns the finished model around the vertical axis of the block
 };
 
 // A head facing north, turned clockwise as seen from above.
 [[nodiscard]] Shape floorHead(ModelKind kind, float degrees);
 [[nodiscard]] Shape wallHead(ModelKind kind, Horizontal facing);
 
-inline constexpr int MaxCuboids = 8;
+inline constexpr int MaxCuboids  = 24;
+inline constexpr int MaxTextures = 5; // of one model, see MappedQuad::texture
 
 [[nodiscard]] int cuboidCount(ModelKind kind);
+
+// `degrees` turns clockwise as seen from above, starting from south. Works for all sign kinds.
+[[nodiscard]] Shape sign(ModelKind kind, float degrees);
+[[nodiscard]] float degreesOf(Horizontal facing);
+
+// Texture 0 is the clay of the pot, 1 to 4 are its sides in the game's order: back, left, right, front.
+[[nodiscard]] Shape decoratedPot(Horizontal front);
 
 // The box in block space to tessellate for one cuboid, or nullopt if this half does not contain it. Usually that is the
 // cuboid itself. Parts that are tilted or stick out of the block get a stand-in with the same faces inside the block,
@@ -97,7 +120,8 @@ inline constexpr int MaxCuboids = 8;
 
 struct MappedQuad {
     bool                 visible{}; // false: an interior face that must not be drawn
-    std::array<Vec2f, 4> uv{};      // 0..1 across the model's own texture
+    std::uint8_t         texture{}; // which of the model's textures
+    std::array<Vec2f, 4> uv{};      // 0..1 across that texture
     std::array<Vec3f, 4> corners{}; // the final positions in block space
 };
 

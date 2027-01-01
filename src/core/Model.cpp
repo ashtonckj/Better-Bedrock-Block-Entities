@@ -25,9 +25,12 @@ struct Cuboid {
     float        texU, texV;     // texture offset in pixels
     std::uint8_t hidden;         // faces inside the closed model
     bool         mirror{};
-    float        tilt{};     // radians around an axis through the pivot, in model space
-    int          tiltAxis{}; // 0 for x, 2 for z
+    float        tilt{}; // radians around an axis through the pivot, in model space
+    int          tiltAxis{};
     Vec3f        pivot{};
+    float        inflate{};     // the drawn box is this much larger on every side than the one the texture is for
+    bool         flat{};        // no depth: both sides show the front texture
+    bool         ownTextures{}; // the faces of the body of a pot, see potTexel()
 };
 
 struct Model {
@@ -104,15 +107,24 @@ constexpr Model Bed = bedModel();
 // The only model with y pointing up, which bellRotation() makes up for. The posts are part of the terrain already.
 constexpr Model Bell{
     {{
-        {{5, 6, 5}, {11, 13, 11}, {5, 6, 5}, {6, 7, 6}, 0, 0, bit(Top)},
-        {{4, 4, 4}, {12, 6, 12}, {4, 4, 4}, {8, 2, 8}, 0, 13, 0},
+        {{5, 3, 5}, {11, 10, 11}, {5, 3, 5}, {6, 7, 6}, 0, 0, bit(Top)},
+        {{4, 1, 4}, {12, 3, 12}, {4, 1, 4}, {8, 2, 8}, 0, 13, 0},
     }},
     2,
     {32, 32},
 };
 
 constexpr Cuboid whole(Vec3f min, Vec3f size, float u, float v, bool mirror = false) {
-    return {min, {min.x + size.x, min.y + size.y, min.z + size.z}, min, size, u, v, 0, mirror};
+    return {
+        min,
+        {min.x + size.x, min.y + size.y, min.z + size.z},
+        min,
+        size,
+        u,
+        v,
+        0,
+        mirror
+    };
 }
 
 constexpr Cuboid tilted(Cuboid cuboid, float radians, int axis, Vec3f pivot) {
@@ -122,12 +134,19 @@ constexpr Cuboid tilted(Cuboid cuboid, float radians, int axis, Vec3f pivot) {
     return cuboid;
 }
 
-// The heads are geometry.mob_head, player_head, dragon_head and piglin of the vanilla resource pack, seen from the neck:
-// y = 0 is the joint, which is 24 in those files, and y points down.
+// The heads are geometry.mob_head, player_head, dragon_head and piglin of the vanilla resource pack, seen from the
+// neck: y = 0 is the joint, which is 24 in those files, and y points down.
 constexpr Vec3f HeadCentre{0, -8, 0}; // heads stand on the ground
 
 constexpr Model mobHead(float textureHeight) {
-    return {{{whole({-4, -8, -4}, {8, 8, 8}, 0, 0)}}, 1, {64, textureHeight}, -1, 1, HeadCentre};
+    return {
+        {{whole({-4, -8, -4}, {8, 8, 8}, 0, 0)}},
+        1,
+        {64, textureHeight},
+        -1,
+        1,
+        HeadCentre
+    };
 }
 
 constexpr Model MobHead    = mobHead(32);
@@ -167,8 +186,148 @@ constexpr Model PiglinHead{
     HeadCentre,
 };
 
+// ---- signs ----
+
+constexpr Vec3f SignCentre{0, 0, 0};
+
+constexpr Cuboid without(Cuboid cuboid, std::uint8_t hidden) {
+    cuboid.hidden = hidden;
+    return cuboid;
+}
+
+constexpr Cuboid SignBoard = whole({-12, -14, -1}, {24, 12, 2}, 0, 0);
+
+constexpr Model StandingSign{
+    {{SignBoard, without(whole({-1, -2, -1}, {2, 14, 2}, 0, 14), bit(Top))}},
+    2,
+    {64, 32},
+    -1,
+    2.0f / 3,
+    SignCentre,
+};
+
+constexpr Model WallSign{
+    {{SignBoard}},
+    1,
+    {64, 32},
+    -1,
+    2.0f / 3,
+    SignCentre
+};
+
+// The chains of a hanging sign are flat textures with gaps, and the mesher draws them without transparency. So the
+// links are built from their solid pixels, which are the same in the textures of all kinds of wood.
+struct ModelBuilder {
+    Model model;
+
+    constexpr void add(Cuboid const& cuboid) { model.cuboids[static_cast<std::size_t>(model.count++)] = cuboid; }
+
+    template <std::size_t Width>
+    constexpr void addLinks(std::array<char const*, 6> const& pixels, float u, Vec3f corner, float turn, Vec3f pivot) {
+        bool used[6][Width]{};
+        for (std::size_t y = 0; y < 6; ++y)
+            for (std::size_t x = 0; x < Width; ++x) {
+                if (pixels[y][x] != '#' || used[y][x]) continue;
+                std::size_t right = x + 1, bottom = y + 1;
+                while (right < Width && pixels[y][right] == '#' && !used[y][right]) ++right;
+                auto const solid = [&](std::size_t row) {
+                    for (auto i = x; i < right; ++i)
+                        if (pixels[row][i] != '#' || used[row][i]) return false;
+                    return true;
+                };
+                while (bottom < 6 && solid(bottom)) ++bottom;
+                for (auto r = y; r < bottom; ++r)
+                    for (auto i = x; i < right; ++i) used[r][i] = true;
+
+                Cuboid piece{};
+                piece.texMin = corner;
+                piece.texDim = {static_cast<float>(Width), 6, 0};
+                piece.min    = {corner.x + static_cast<float>(x), corner.y + static_cast<float>(y), corner.z};
+                piece.max    = {corner.x + static_cast<float>(right), corner.y + static_cast<float>(bottom), corner.z};
+                piece.texU   = u;
+                piece.texV   = 6;
+                piece.hidden = allBut({Front, Back});
+                piece.flat   = true;
+                piece.tilt   = turn;
+                piece.tiltAxis = 1;
+                piece.pivot    = pivot;
+                add(piece);
+            }
+    }
+};
+
+constexpr std::array<char const*, 6> LinkA{"#.#", "###", "...", "...", "###", "#.#"};
+constexpr std::array<char const*, 6> LinkB{"...", "###", "#.#", "#.#", "###", "..."};
+constexpr std::array<char const*, 6> NarrowChain{
+    "....####....",
+    "...#.##.#...",
+    "..###..###..",
+    ".#.#....#.#.",
+    "###......###",
+    "#.#......#.#",
+};
+
+constexpr Model hangingSign(ModelKind kind) {
+    ModelBuilder b{
+        {{}, 0, {64, 32}, -1, 1, {0, 2, 0}}
+    };
+    b.add(whole({-7, 0, -1}, {14, 10, 2}, 0, 12));
+    if (kind == ModelKind::WallHangingSign) b.add(whole({-8, -6, -2}, {16, 2, 4}, 0, 0));
+    if (kind == ModelKind::AttachedHangingSign) {
+        b.addLinks<12>(NarrowChain, 14, {-6, -6, 0}, 0, {});
+    } else {
+        constexpr float Turn = 0.78539816f;
+        for (float const x : {-5.0f, 5.0f}) {
+            b.addLinks<3>(LinkA, 0, {x - 1.5f, -6, 0}, -Turn, {x, 0, 0});
+            b.addLinks<3>(LinkB, 6, {x - 1.5f, -6, 0}, Turn, {x, 0, 0});
+        }
+    }
+    return b.model;
+}
+
+constexpr Model WallHangingSign     = hangingSign(ModelKind::WallHangingSign);
+constexpr Model CeilingHangingSign  = hangingSign(ModelKind::CeilingHangingSign);
+constexpr Model AttachedHangingSign = hangingSign(ModelKind::AttachedHangingSign);
+
+// ---- decorated pot ----
+
+constexpr Cuboid inflated(Cuboid c, float by) {
+    c.inflate = by;
+    c.min     = {c.min.x - by, c.min.y - by, c.min.z - by};
+    c.max     = {c.max.x + by, c.max.y + by, c.max.z + by};
+    return c;
+}
+
+constexpr Cuboid potBody() {
+    auto body        = whole({1, 0, 1}, {14, 16, 14}, 0, 0);
+    body.ownTextures = true;
+    return body;
+}
+
+constexpr Model DecoratedPot{
+    {{
+        potBody(),
+        inflated(whole({4, -4, 4}, {8, 3, 8}, 0, 0), -0.1f),
+        without(inflated(whole({5, -1, 5}, {6, 1, 6}, 0, 5), 0.2f), bit(Top) | bit(Bottom)),
+    }},
+    3,
+    {32, 32},
+};
+
 constexpr Model const& modelOf(ModelKind kind) {
     switch (kind) {
+    case ModelKind::StandingSign:
+        return StandingSign;
+    case ModelKind::WallSign:
+        return WallSign;
+    case ModelKind::WallHangingSign:
+        return WallHangingSign;
+    case ModelKind::CeilingHangingSign:
+        return CeilingHangingSign;
+    case ModelKind::AttachedHangingSign:
+        return AttachedHangingSign;
+    case ModelKind::DecoratedPot:
+        return DecoratedPot;
     case ModelKind::Bed:
         return Bed;
     case ModelKind::Bell:
@@ -189,6 +348,42 @@ constexpr Model const& modelOf(ModelKind kind) {
         break;
     }
     return SingleChest;
+}
+
+// The four sides of a pot have a texture of 16 pixels each, of which the outermost columns are not used. Top and bottom
+// are next to each other in the texture of the pot.
+std::uint8_t potTexture(ModelFace face) {
+    switch (face) {
+    case Back:
+        return 1;
+    case XMin:
+        return 2;
+    case XMax:
+        return 3;
+    case Front:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+Vec2f potTexel(ModelFace face, Vec3f const& p) {
+    float const v = p.y / 16;
+    switch (face) {
+    case Front:
+        return {p.x / 16, v};
+    case Back:
+        return {1 - p.x / 16, v};
+    case XMax:
+        return {p.z / 16, v};
+    case XMin:
+        return {1 - p.z / 16, v};
+    case Top:
+        return {(p.x - 1) / 32, (28 - p.z) / 32};
+    case Bottom:
+        return {(p.x + 13) / 32, (28 - p.z) / 32};
+    }
+    return {};
 }
 
 struct Piece {
@@ -267,6 +462,7 @@ Vec3f tiltedDirection(Cuboid const& c, Vec3f const& d) {
     if (c.tilt == 0) return d;
     float const s = std::sin(c.tilt), k = std::cos(c.tilt);
     if (c.tiltAxis == 0) return {d.x, d.y * k - d.z * s, d.y * s + d.z * k};
+    if (c.tiltAxis == 1) return {d.x * k + d.z * s, d.y, d.z * k - d.x * s};
     return {d.x * k - d.y * s, d.x * s + d.y * k, d.z};
 }
 
@@ -277,7 +473,7 @@ Vec3f yawed(Shape const& shape, Vec3f const& d) {
 bool needsStandIn(Cuboid const& c, Box const& box) {
     if (c.tilt != 0) return true;
     for (int axis = 0; axis < 3; ++axis)
-        if (box.min[axis] < -0.001f || box.max[axis] > 1.001f) return true;
+        if (box.min[axis] < -0.001f || box.max[axis] > 1.001f || box.max[axis] - box.min[axis] < 0.001f) return true;
     return false;
 }
 
@@ -294,7 +490,12 @@ Vec2f texel(Cuboid const& c, ModelFace face, Vec3f const& p) {
         if (face == XMax) face = XMin;
         else if (face == XMin) face = XMax;
     }
-    float const x = c.mirror ? c.texMin.x + c.texDim.x - p.x : p.x - c.texMin.x, y = p.y - c.texMin.y, z = p.z - c.texMin.z;
+    if (c.flat && face == Back) face = Front;
+    auto const along = [&](int axis) {
+        float const g = c.inflate, size = c.texDim[axis];
+        return size == 0 ? 0 : (p[axis] - c.texMin[axis] + g) * size / (size + 2 * g);
+    };
+    float const x = c.mirror ? c.texDim.x - along(0) : along(0), y = along(1), z = along(2);
     float const w = c.texDim.x, d = c.texDim.z;
     float const u = c.texU, v = c.texV;
     switch (face) {
@@ -319,16 +520,16 @@ Vec2f texel(Cuboid const& c, ModelFace face, Vec3f const& p) {
 Vec3f Rotation::apply(Vec3f const& v) const {
     Vec3f out;
     for (int r = 0; r < 3; ++r)
-        out[r] = static_cast<float>(m[r][0]) * v.x + static_cast<float>(m[r][1]) * v.y
-               + static_cast<float>(m[r][2]) * v.z;
+        out[r] =
+            static_cast<float>(m[r][0]) * v.x + static_cast<float>(m[r][1]) * v.y + static_cast<float>(m[r][2]) * v.z;
     return out;
 }
 
 Vec3f Rotation::applyInverse(Vec3f const& v) const {
     Vec3f out;
     for (int c = 0; c < 3; ++c)
-        out[c] = static_cast<float>(m[0][c]) * v.x + static_cast<float>(m[1][c]) * v.y
-               + static_cast<float>(m[2][c]) * v.z;
+        out[c] =
+            static_cast<float>(m[0][c]) * v.x + static_cast<float>(m[1][c]) * v.y + static_cast<float>(m[2][c]) * v.z;
     return out;
 }
 
@@ -384,7 +585,7 @@ Rotation bellRotation() { return shulkerRotation(Face::Down); }
 Rotation headRotation() { return chestRotation(Horizontal::North); }
 
 Shape floorHead(ModelKind kind, float degrees) {
-    Shape shape{kind, 0, headRotation()};
+    Shape       shape{kind, 0, headRotation()};
     float const radians = degrees * 3.14159265f / 180;
     shape.yawSin        = std::sin(radians);
     shape.yawCos        = std::cos(radians);
@@ -392,7 +593,12 @@ Shape floorHead(ModelKind kind, float degrees) {
 }
 
 Shape wallHead(ModelKind kind, Horizontal facing) {
-    Shape shape{kind, 0, headRotation(), {0, 0.25f, 0.24f}};
+    Shape shape{
+        kind,
+        0,
+        headRotation(),
+        {0, 0.25f, 0.24f}
+    };
     switch (facing) {
     case Horizontal::South:
         shape.yawSin = 0;
@@ -411,6 +617,19 @@ Shape wallHead(ModelKind kind, Horizontal facing) {
     }
     return shape;
 }
+
+float degreesOf(Horizontal facing) { return static_cast<float>(facing) * 90; }
+
+Shape sign(ModelKind kind, float degrees) {
+    Shape shape{kind, 0, chestRotation(Horizontal::South)};
+    if (kind == ModelKind::WallSign) shape.offset = {0, -0.3125f, -0.4375f};
+    float const radians = degrees * 3.14159265f / 180;
+    shape.yawSin        = std::sin(radians);
+    shape.yawCos        = std::cos(radians);
+    return shape;
+}
+
+Shape decoratedPot(Horizontal front) { return {ModelKind::DecoratedPot, 0, chestRotation(front)}; }
 
 Pos secondHalfOffset(Horizontal facing) {
     auto const step = chestRotation(facing).apply({1, 0, 0});
@@ -474,8 +693,7 @@ std::uint8_t visibleFaces(Shape const& shape, int cuboid) {
     return faces;
 }
 
-std::optional<MappedQuad>
-mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float tolerance) {
+std::optional<MappedQuad> mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float tolerance) {
     auto const bounds = cuboidBounds(shape, cuboid);
     if (!bounds) return std::nullopt;
     auto const& model = modelOf(shape.kind);
@@ -483,22 +701,26 @@ mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float
     auto const  piece = *pieceOf(shape, box);
     auto const  real  = boxOf(shape, piece);
 
+    // Seen from the model, to tell its faces apart.
+    auto const  a = toModel(shape, bounds->min), b = toModel(shape, bounds->max);
+    Vec3f const middle{(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2};
+
     // Snap to the exact corner so float error in large coordinates cannot shift the texture.
     std::array<Vec3f, 4> snapped{};
     unsigned             seen = 0;
     for (int i = 0; i < 4; ++i) {
-        Vec3f exact;
+        Vec3f exact, tessellated;
         for (int axis = 0; axis < 3; ++axis) {
             float const low = bounds->min[axis], high = bounds->max[axis], value = corners[i][axis];
             bool const  isLow = std::abs(value - low) <= std::abs(value - high);
             if (!(std::abs(value - (isLow ? low : high)) <= tolerance)) return std::nullopt;
-            exact[axis] = isLow ? real.min[axis] : real.max[axis];
+            exact[axis]       = isLow ? real.min[axis] : real.max[axis];
+            tessellated[axis] = isLow ? low : high;
         }
-        snapped[i]       = toModel(shape, exact);
-        auto const upper = [&](int axis) {
-            return snapped[i][axis] * 2 > piece.min[axis] + piece.max[axis] ? 1u : 0u;
-        };
-        seen |= 1u << (upper(0) | upper(1) << 1 | upper(2) << 2);
+        snapped[i]          = toModel(shape, exact);
+        auto const inModel  = toModel(shape, tessellated);
+        auto const upper    = [&](int axis) { return inModel[axis] > middle[axis] ? 1u : 0u; };
+        seen               |= 1u << (upper(0) | upper(1) << 1 | upper(2) << 2);
     }
 
     ModelFace face;
@@ -528,9 +750,14 @@ mapQuad(Shape const& shape, int cuboid, std::span<Vec3f const, 4> corners, float
     MappedQuad quad;
     quad.visible = (piece.hidden & bit(face)) == 0;
     for (int i = 0; i < 4; ++i) {
-        auto const t = texel(box, face, snapped[i]);
-        quad.uv[i]      = {t.u / model.texture.u, t.v / model.texture.v};
         quad.corners[i] = place(shape, box, snapped[i]);
+        if (box.ownTextures) {
+            quad.texture = potTexture(face);
+            quad.uv[i]   = potTexel(face, snapped[i]);
+            continue;
+        }
+        auto const t = texel(box, face, snapped[i]);
+        quad.uv[i]   = {t.u / model.texture.u, t.v / model.texture.v};
     }
     return quad;
 }

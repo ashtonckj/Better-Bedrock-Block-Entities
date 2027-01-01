@@ -165,6 +165,159 @@
         },
         "bbbe_head_piglin": {
             "textures": "textures/entity/piglin/piglin"
+        },
+        "bbbe_sign_oak": {
+            "textures": "textures/entity/sign"
+        },
+        "bbbe_sign_spruce": {
+            "textures": "textures/entity/sign_spruce"
+        },
+        "bbbe_sign_birch": {
+            "textures": "textures/entity/sign_birch"
+        },
+        "bbbe_sign_jungle": {
+            "textures": "textures/entity/sign_jungle"
+        },
+        "bbbe_sign_acacia": {
+            "textures": "textures/entity/sign_acacia"
+        },
+        "bbbe_sign_darkoak": {
+            "textures": "textures/entity/sign_darkoak"
+        },
+        "bbbe_sign_crimson": {
+            "textures": "textures/entity/sign_crimson"
+        },
+        "bbbe_sign_warped": {
+            "textures": "textures/entity/sign_warped"
+        },
+        "bbbe_sign_mangrove": {
+            "textures": "textures/entity/mangrove_sign"
+        },
+        "bbbe_sign_cherry": {
+            "textures": "textures/entity/cherry_sign"
+        },
+        "bbbe_sign_bamboo": {
+            "textures": "textures/entity/bamboo_sign"
+        },
+        "bbbe_sign_pale_oak": {
+            "textures": "textures/entity/pale_oak_sign"
+        },
+        "bbbe_sign_poplar": {
+            "textures": "textures/entity/poplar_sign"
+        },
+        "bbbe_hanging_sign_oak": {
+            "textures": "textures/entity/oak_hanging_sign"
+        },
+        "bbbe_hanging_sign_spruce": {
+            "textures": "textures/entity/spruce_hanging_sign"
+        },
+        "bbbe_hanging_sign_birch": {
+            "textures": "textures/entity/birch_hanging_sign"
+        },
+        "bbbe_hanging_sign_jungle": {
+            "textures": "textures/entity/jungle_hanging_sign"
+        },
+        "bbbe_hanging_sign_acacia": {
+            "textures": "textures/entity/acacia_hanging_sign"
+        },
+        "bbbe_hanging_sign_dark_oak": {
+            "textures": "textures/entity/dark_oak_hanging_sign"
+        },
+        "bbbe_hanging_sign_crimson": {
+            "textures": "textures/entity/crimson_hanging_sign"
+        },
+        "bbbe_hanging_sign_warped": {
+            "textures": "textures/entity/warped_hanging_sign"
+        },
+        "bbbe_hanging_sign_mangrove": {
+            "textures": "textures/entity/mangrove_hanging_sign"
+        },
+        "bbbe_hanging_sign_cherry": {
+            "textures": "textures/entity/cherry_hanging_sign"
+        },
+        "bbbe_hanging_sign_bamboo": {
+            "textures": "textures/entity/bamboo_hanging_sign"
+        },
+        "bbbe_hanging_sign_pale_oak": {
+            "textures": "textures/entity/pale_oak_hanging_sign"
+        },
+        "bbbe_hanging_sign_poplar": {
+            "textures": "textures/entity/poplar_hanging_sign"
+        },
+        "bbbe_pot_base": {
+            "textures": "textures/blocks/decorated_pot_base"
+        },
+        "bbbe_pot_side": {
+            "textures": "textures/blocks/decorated_pot_side"
+        },
+        "bbbe_pot_angler": {
+            "textures": "textures/blocks/angler_pottery_pattern"
+        },
+        "bbbe_pot_archer": {
+            "textures": "textures/blocks/archer_pottery_pattern"
+        },
+        "bbbe_pot_arms_up": {
+            "textures": "textures/blocks/arms_up_pottery_pattern"
+        },
+        "bbbe_pot_blade": {
+            "textures": "textures/blocks/blade_pottery_pattern"
+        },
+        "bbbe_pot_brewer": {
+            "textures": "textures/blocks/brewer_pottery_pattern"
+        },
+        "bbbe_pot_burn": {
+            "textures": "textures/blocks/burn_pottery_pattern"
+        },
+        "bbbe_pot_danger": {
+            "textures": "textures/blocks/danger_pottery_pattern"
+        },
+        "bbbe_pot_explorer": {
+            "textures": "textures/blocks/explorer_pottery_pattern"
+        },
+        "bbbe_pot_flow": {
+            "textures": "textures/blocks/flow_pottery_pattern"
+        },
+        "bbbe_pot_friend": {
+            "textures": "textures/blocks/friend_pottery_pattern"
+        },
+        "bbbe_pot_guster": {
+            "textures": "textures/blocks/guster_pottery_pattern"
+        },
+        "bbbe_pot_heart": {
+            "textures": "textures/blocks/heart_pottery_pattern"
+        },
+        "bbbe_pot_heartbreak": {
+            "textures": "textures/blocks/heartbreak_pottery_pattern"
+        },
+        "bbbe_pot_howl": {
+            "textures": "textures/blocks/howl_pottery_pattern"
+        },
+        "bbbe_pot_miner": {
+            "textures": "textures/blocks/miner_pottery_pattern"
+        },
+        "bbbe_pot_mourner": {
+            "textures": "textures/blocks/mourner_pottery_pattern"
+        },
+        "bbbe_pot_plenty": {
+            "textures": "textures/blocks/plenty_pottery_pattern"
+        },
+        "bbbe_pot_prize": {
+            "textures": "textures/blocks/prize_pottery_pattern"
+        },
+        "bbbe_pot_scrape": {
+            "textures": "textures/blocks/scrape_pottery_pattern"
+        },
+        "bbbe_pot_sheaf": {
+            "textures": "textures/blocks/sheaf_pottery_pattern"
+        },
+        "bbbe_pot_shelter": {
+            "textures": "textures/blocks/shelter_pottery_pattern"
+        },
+        "bbbe_pot_skull": {
+            "textures": "textures/blocks/skull_pottery_pattern"
+        },
+        "bbbe_pot_snort": {
+            "textures": "textures/blocks/snort_pottery_pattern"
         }
     }
 }

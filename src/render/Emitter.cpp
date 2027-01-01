@@ -1,5 +1,8 @@
 #include "render/Emitter.h"
 
+#include "mod/BetterBlockEntities.h"
+
+#include "ll/api/io/Logger.h"
 #include "mc/client/renderer/Tessellator.h"
 #include "mc/client/renderer/block/BlockTessellator.h"
 #include "mc/world/level/BlockPos.h"
@@ -48,8 +51,10 @@ public:
     }
 
     void select(core::Box const& box, Block const& block, BlockPos const& pos) {
-        mBlocks.mCurrentShapeBB.get() =
-            AABB{Vec3{box.min.x, box.min.y, box.min.z}, Vec3{box.max.x, box.max.y, box.max.z}};
+        mBlocks.mCurrentShapeBB.get() = AABB{
+            Vec3{box.min.x, box.min.y, box.min.z},
+            Vec3{box.max.x, box.max.y, box.max.z}
+        };
         mBlocks.mCurrentShapeSet            = true;
         mBlocks.mCurrentShapeBlock          = &block;
         mBlocks.mCurrentShapeBlockPos.get() = pos;
@@ -71,11 +76,11 @@ struct PlacedQuad {
 };
 
 std::optional<PlacedQuad> mapVertices(
-    core::Part const&            part,
-    int                          cuboid,
+    core::Part const&             part,
+    int                           cuboid,
     std::span<glm::vec3 const, 4> vertices,
-    BlockPos const&              pos,
-    Vec3 const&                  offset
+    BlockPos const&               pos,
+    Vec3 const&                   offset
 ) {
     glm::vec3 const world{static_cast<float>(pos.x), static_cast<float>(pos.y), static_cast<float>(pos.z)};
     glm::vec3 const local{
@@ -98,6 +103,35 @@ std::optional<PlacedQuad> mapVertices(
     return std::nullopt;
 }
 
+// Logs once per session and model what shading the game put into the mesh, which the headers do not tell.
+void logSample(core::Part const& part, mce::MeshData& mesh, std::size_t first) {
+    static std::atomic<unsigned> seen{0};
+    auto const                   bit = 1u << static_cast<unsigned>(part.shape.kind);
+    if ((part.shape.kind != core::ModelKind::SingleChest && part.shape.kind != core::ModelKind::Bell)
+        || (seen.fetch_or(bit) & bit))
+        return;
+    auto const& normals = mesh.mNormals.get();
+    auto const& colors  = mesh.mColors.get();
+    auto const  count   = mesh.mPositions->size();
+    std::string text;
+    for (auto i = first; i < count && i < first + 24; i += 4) {
+        if (normals.size() == count)
+            text += fmt::format(" ({:.0f},{:.0f},{:.0f})", normals[i].x, normals[i].y, normals[i].z);
+        if (colors.size() == count) text += fmt::format(" {:08x} {:08x}", colors[i], colors[i + 2]);
+    }
+    BetterBlockEntities::getInstance().getSelf().getLogger().info(
+        "Mesh sample {}: {} vertices, normals {}, colors {}, light {}, pbr {}, mers {}:{}",
+        static_cast<int>(part.shape.kind),
+        count - first,
+        normals.size() == count,
+        colors.size() == count,
+        mesh.mTextureUVs[1]->size() == count,
+        mesh.mPBRTextureIndices->size() == count ? static_cast<int>(mesh.mPBRTextureIndices.get()[first]) : -1,
+        mesh.mMERS->size() == count,
+        text
+    );
+}
+
 } // namespace
 
 bool emitPart(
@@ -113,6 +147,7 @@ bool emitPart(
     auto&      pbr       = mesh.mPBRTextureIndices.get();
     auto&      normals   = mesh.mNormals.get();
     ShapeScope shape(blocks);
+    auto const start = positions.size();
 
     for (int cuboid = 0; cuboid < core::cuboidCount(part.shape.kind); ++cuboid) {
         auto const bounds = core::cuboidBounds(part.shape, cuboid);
@@ -140,15 +175,13 @@ bool emitPart(
                     tessellator.mPostTransformOffset.get()
                 );
                 if (!mapped) return Result::Unexpected;
-                bool const visible = mapped->quad.visible;
-                hiddenFace         = hiddenFace || !visible;
+                auto const& atlas   = part.textures[mapped->quad.texture];
+                bool const  visible = mapped->quad.visible;
+                hiddenFace          = hiddenFace || !visible;
                 for (int i = 0; i < 4; ++i) {
                     auto const& uv = mapped->quad.uv[i];
-                    uvs[quad + i]  = {
-                        part.atlas.u0 + (part.atlas.u1 - part.atlas.u0) * uv.u,
-                        part.atlas.v0 + (part.atlas.v1 - part.atlas.v0) * uv.v
-                    };
-                    if (pbr.size() == last) pbr[quad + i] = part.atlas.pbrHandle;
+                    uvs[quad + i]  = {atlas.u0 + (atlas.u1 - atlas.u0) * uv.u, atlas.v0 + (atlas.v1 - atlas.v0) * uv.v};
+                    if (pbr.size() == last) pbr[quad + i] = atlas.pbrHandle;
                     if (!visible) {
                         positions[quad + i] = positions[quad];
                         continue;
@@ -190,6 +223,7 @@ bool emitPart(
         tessellate(AllFaces, meaning);
         if (finish(again) == Result::Unexpected) return false;
     }
+    if (positions.size() > start) logSample(part, mesh, start);
     return true;
 }
 

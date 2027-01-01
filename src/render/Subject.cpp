@@ -1,10 +1,10 @@
 #include "render/Subject.h"
 
 #include "mod/BetterBlockEntities.h"
+#include "render/GameRenderers.h"
+#include "render/SignBoard.h"
 
 #include "ll/api/io/Logger.h"
-#include "ll/api/service/TargetedBedrock.h"
-#include "mc/client/game/ClientInstance.h"
 #include "mc/client/model/geom/Cube.h"
 #include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/BedModel.h"
@@ -13,8 +13,6 @@
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/blockactor/BedRenderer.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
-#include "mc/client/renderer/blockactor/BlockActorRenderDispatcher.h"
-#include "mc/client/renderer/game/LevelRenderer.h"
 #include "mc/client/renderer/texture/TextureUVCoordinateSet.h"
 #include "mc/deps/core/resource/ResourceLocation.h"
 #include "mc/world/level/BlockSource.h"
@@ -22,12 +20,16 @@
 #include "mc/world/level/block/VanillaStates.h"
 #include "mc/world/level/block/actor/BedBlockActor.h"
 #include "mc/world/level/block/actor/BellBlockActor.h"
+#include "mc/world/level/block/actor/DecoratedPotBlockActor.h"
 #include "mc/world/level/block/actor/ShulkerBoxBlockActor.h"
+#include "mc/world/level/block/actor/SignBlockActor.h"
 #include "mc/world/level/block/actor/SkullBlockActor.h"
 #include "mc/world/level/block/states/BuiltInBlockStates.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <string>
@@ -56,12 +58,16 @@ std::optional<core::AtlasRect> atlasRect(std::string const& name) {
     if (auto const it = gAtlas.find(name); it != gAtlas.end()) return it->second;
     auto const uv = BlockGraphics::getTextureUVCoordinateSet(name, 0, 0);
     // An unknown name yields the "missing" tile, which would paint everything magenta.
-    if (uv.sourceFileLocation->mPath->value.find("textures/entity/") == std::string::npos) {
+    std::string const& path = uv.sourceFileLocation->mPath->value;
+    bool const         found =
+        path.find("missing") == std::string::npos
+        && (path.find("textures/entity/") != std::string::npos || path.find("textures/blocks/") != std::string::npos);
+    if (!found) {
         if (!gPackMissing)
             logger().error(
                 "Texture '{}' is not in the terrain atlas (got '{}'). Is resource_packs/ next to the mod's dll?",
                 name,
-                uv.sourceFileLocation->mPath->value
+                path
             );
         gPackMissing = true;
         return std::nullopt;
@@ -121,13 +127,6 @@ std::optional<Texture> containerTexture(std::string_view block, bool large) {
 
 // ---- the game's own models ----
 
-template <class Renderer>
-Renderer const* rendererFor(BlockActorRendererId id) {
-    auto  client = ll::service::getClientInstance();
-    auto* level  = client ? client->getLevelRenderer() : nullptr;
-    return level ? static_cast<Renderer const*>(level->mBlockEntityRenderDispatcher.mRenderers.get()[id].get()) : nullptr;
-}
-
 // Says once per reason why something stays vanilla; without this a mistake in here is invisible.
 std::vector<PartPtr> refuse(std::string const& reason) {
     static std::unordered_set<std::string> reported;
@@ -149,7 +148,7 @@ differentBoxes(std::initializer_list<ModelPart const*> parts, std::initializer_l
             found            += fmt::format(" {}x{}x{}", size.x, size.y, size.z);
             known             = known || size.x != 0 || size.y != 0 || size.z != 0;
             same              = same && expected != sizes.end() && std::abs(size.x - expected->x) < 0.01f
-                && std::abs(size.y - expected->y) < 0.01f && std::abs(size.z - expected->z) < 0.01f;
+                             && std::abs(size.y - expected->y) < 0.01f && std::abs(size.z - expected->z) < 0.01f;
             if (expected != sizes.end()) ++expected;
         }
     if (!known || (same && expected == sizes.end())) return std::nullopt;
@@ -174,7 +173,7 @@ PartPtr makePart(Block const& block, core::Pos const& pos, core::Shape const& sh
     part->pos          = pos;
     part->block        = &block;
     part->shape        = shape;
-    part->atlas        = atlas;
+    part->textures[0]  = atlas;
     part->keepsTerrain = shape.kind == ModelKind::Bell;
     return part;
 }
@@ -190,7 +189,12 @@ std::vector<PartPtr> containerParts(BlockSource& region, ChestBlockActor& actor,
     if (texture->kind == ModelKind::ShulkerBox) {
         int const facing = static_cast<ShulkerBoxBlockActor&>(actor).mFacing;
         if (facing > 5) return {};
-        return {makePart(block, toCore(pos), {texture->kind, 0, core::shulkerRotation(static_cast<core::Face>(facing))}, *atlas)};
+        return {makePart(
+            block,
+            toCore(pos),
+            {texture->kind, 0, core::shulkerRotation(static_cast<core::Face>(facing))},
+            *atlas
+        )};
     }
 
     auto const direction = block.getState<Direction::Type>(BuiltInBlockStates::CardinalDirection());
@@ -215,7 +219,13 @@ std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
     if (!renderer || color < 0 || color > 15) return refuse(fmt::format("bed with color {}", color));
     auto const& model = renderer->mBed.get();
     if (auto const boxes = differentBoxes(
-            {&model.mBody.get(), &model.mLeg0.get(), &model.mLeg1.get(), &model.mLeg2.get(), &model.mLeg3.get()},
+            {
+                &model.mBody.get(),
+                &model.mLeg0.get(),
+                &model.mLeg1.get(),
+                &model.mLeg2.get(),
+                &model.mLeg3.get()
+    },
             {{16, 32, 6}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 3}}
         ))
         return refuse("the bed model of this game version is different:" + *boxes);
@@ -233,8 +243,13 @@ std::vector<PartPtr> bedParts(BedBlockActor& actor, Block const& block) {
 std::vector<PartPtr> bellParts(BellBlockActor& actor, Block const& block) {
     if (auto const* renderer = rendererFor<BellBlockActorRenderer>(BlockActorRendererId::Bell)) {
         auto const& model = renderer->mBell.get();
-        if (auto const boxes =
-                differentBoxes({&model.mBellBody.get(), &model.mBellBase.get()}, {{6, 7, 6}, {8, 2, 8}}))
+        if (auto const boxes = differentBoxes(
+                {
+                    &model.mBellBody.get(),
+                    &model.mBellBase.get()
+        },
+                {{6, 7, 6}, {8, 2, 8}}
+            ))
             return refuse("the bell model of this game version is different:" + *boxes);
     }
     auto const atlas = atlasRect("bbbe_bell");
@@ -250,13 +265,13 @@ struct HeadType {
 };
 
 constexpr HeadType HeadTypes[]{
-    {"minecraft:skeleton_skull", SkullBlock::SkullType::Skeleton, ModelKind::MobHead, "bbbe_head_skeleton"},
-    {"minecraft:wither_skeleton_skull", SkullBlock::SkullType::Wither, ModelKind::MobHead, "bbbe_head_wither_skeleton"},
-    {"minecraft:zombie_head", SkullBlock::SkullType::Zombie, ModelKind::MobHead, "bbbe_head_zombie"},
-    {"minecraft:player_head", SkullBlock::SkullType::Char, ModelKind::PlayerHead, "bbbe_head_player"},
-    {"minecraft:creeper_head", SkullBlock::SkullType::Creeper, ModelKind::MobHead, "bbbe_head_creeper"},
-    {"minecraft:dragon_head", SkullBlock::SkullType::Dragon, ModelKind::DragonHead, "bbbe_head_dragon"},
-    {"minecraft:piglin_head", SkullBlock::SkullType::Piglin, ModelKind::PiglinHead, "bbbe_head_piglin"},
+    {"minecraft:skeleton_skull",        SkullBlock::SkullType::Skeleton, ModelKind::MobHead,    "bbbe_head_skeleton"       },
+    {"minecraft:wither_skeleton_skull", SkullBlock::SkullType::Wither,   ModelKind::MobHead,    "bbbe_head_wither_skeleton"},
+    {"minecraft:zombie_head",           SkullBlock::SkullType::Zombie,   ModelKind::MobHead,    "bbbe_head_zombie"         },
+    {"minecraft:player_head",           SkullBlock::SkullType::Char,     ModelKind::PlayerHead, "bbbe_head_player"         },
+    {"minecraft:creeper_head",          SkullBlock::SkullType::Creeper,  ModelKind::MobHead,    "bbbe_head_creeper"        },
+    {"minecraft:dragon_head",           SkullBlock::SkullType::Dragon,   ModelKind::DragonHead, "bbbe_head_dragon"         },
+    {"minecraft:piglin_head",           SkullBlock::SkullType::Piglin,   ModelKind::PiglinHead, "bbbe_head_piglin"         },
 };
 
 std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
@@ -270,14 +285,110 @@ std::vector<PartPtr> headParts(SkullBlockActor& actor, Block const& block) {
     auto const atlas = atlasRect(type->texture);
     if (!atlas) return {};
 
-    constexpr core::Horizontal Walls[]{
-        core::Horizontal::North,
-        core::Horizontal::South,
-        core::Horizontal::West,
-        core::Horizontal::East
-    };
-    auto const shape = *facing == 1 ? core::floorHead(type->kind, actor.mRotation) : core::wallHead(type->kind, Walls[*facing - 2]);
+    constexpr core::Horizontal
+        Walls[]{core::Horizontal::North, core::Horizontal::South, core::Horizontal::West, core::Horizontal::East};
+    auto const shape =
+        *facing == 1 ? core::floorHead(type->kind, actor.mRotation) : core::wallHead(type->kind, Walls[*facing - 2]);
     return {makePart(block, toCore(actor.mPosition.get()), shape, *atlas)};
+}
+
+// ---- signs ----
+
+std::optional<core::Horizontal> wallFacing(Block const& block) {
+    switch (block.getState<int>(VanillaStates::FacingDirection()).value_or(0)) {
+    case 2:
+        return core::Horizontal::North;
+    case 3:
+        return core::Horizontal::South;
+    case 4:
+        return core::Horizontal::West;
+    case 5:
+        return core::Horizontal::East;
+    default:
+        return std::nullopt;
+    }
+}
+
+bool hasText(SignBlockActor const& sign) {
+    for (auto const* side : {sign.mTextFront.get(), sign.mTextBack.get()})
+        if (side && (!side->mMessage->empty() || !side->mTextObjectString->empty())) return true;
+    return false;
+}
+
+std::vector<PartPtr> signParts(SignBlockActor& actor, Block const& block) {
+    if (hasText(actor) && !canHideBoards()) return {};
+    constexpr std::string_view Prefix = "minecraft:";
+    std::string_view           name   = block.getTypeName();
+    if (name.starts_with(Prefix)) name.remove_prefix(Prefix.size());
+    auto const woodBefore = [&](std::string_view suffix) -> std::optional<std::string> {
+        if (!name.ends_with(suffix)) return std::nullopt;
+        auto wood = name.substr(0, name.size() - suffix.size());
+        if (wood.empty()) return "oak";
+        if (!wood.ends_with('_')) return std::nullopt;
+        wood.remove_suffix(1);
+        return std::string{wood};
+    };
+
+    std::string texture;
+    ModelKind   kind{};
+    float       degrees{};
+    int const   turn   = block.getState<int>(VanillaStates::StandingRotation()).value_or(0);
+    auto const  facing = wallFacing(block);
+    if (auto const hangingWood = woodBefore("hanging_sign")) {
+        texture             = "bbbe_hanging_sign_" + *hangingWood;
+        bool const hanging  = block.getState<bool>(VanillaStates::HangingBit()).value_or(false);
+        bool const attached = block.getState<bool>(VanillaStates::AttachedBit()).value_or(false);
+        if (hanging && attached) {
+            kind    = ModelKind::AttachedHangingSign;
+            degrees = static_cast<float>(turn) * 22.5f;
+        } else {
+            if (!facing) return refuse("hanging sign without a direction");
+            kind    = hanging ? ModelKind::CeilingHangingSign : ModelKind::WallHangingSign;
+            degrees = core::degreesOf(*facing);
+        }
+    } else if (auto const standingWood = woodBefore("standing_sign")) {
+        texture = "bbbe_sign_" + *standingWood;
+        kind    = ModelKind::StandingSign;
+        degrees = static_cast<float>(turn) * 22.5f;
+    } else if (auto const wallWood = woodBefore("wall_sign")) {
+        if (!facing) return refuse("wall sign without a direction");
+        texture = "bbbe_sign_" + *wallWood;
+        kind    = ModelKind::WallSign;
+        degrees = core::degreesOf(*facing);
+    } else {
+        return refuse("unknown sign " + block.getTypeName());
+    }
+    auto const atlas = atlasRect(texture);
+    if (!atlas) return {};
+    return {makePart(block, toCore(actor.mPosition.get()), core::sign(kind, degrees), *atlas)};
+}
+
+// ---- decorated pots ----
+
+std::string potTextureName(std::string const& item) {
+    constexpr std::string_view Prefix = "minecraft:", Suffix = "_pottery_sherd";
+    std::string_view           name = item;
+    if (name.starts_with(Prefix)) name.remove_prefix(Prefix.size());
+    if (!name.ends_with(Suffix)) return "bbbe_pot_side"; // a brick
+    name.remove_suffix(Suffix.size());
+    return "bbbe_pot_" + std::string{name};
+}
+
+std::vector<PartPtr> potParts(DecoratedPotBlockActor& actor, Block const& block) {
+    auto direction = block.getState<int>(VanillaStates::Direction());
+    if (!direction) direction = block.getState<int>(BuiltInBlockStates::CardinalDirection());
+    if (!direction || *direction < 0 || *direction > 3) return refuse("decorated pot without a direction");
+    auto const clay = atlasRect("bbbe_pot_base");
+    if (!clay) return {};
+    // The state is where the player looked; the front of the pot faces the player.
+    auto const front = static_cast<core::Horizontal>((*direction + 2) % 4);
+    auto       part  = makePart(block, toCore(actor.mPosition.get()), core::decoratedPot(front), *clay);
+    for (std::size_t i = 0; i < 4; ++i) {
+        auto const side = atlasRect(potTextureName(actor.mSherdItemNames.get()[i]));
+        if (!side) return {};
+        part->textures[i + 1] = *side;
+    }
+    return {part};
 }
 
 } // namespace
@@ -292,18 +403,33 @@ bool canBeSubject(BlockActor const& actor) {
     case BlockActorType::Bed:
     case BlockActorType::Bell:
     case BlockActorType::Skull:
+    case BlockActorType::Sign:
+    case BlockActorType::HangingSign:
+    case BlockActorType::DecoratedPot:
         return true;
     default:
         return false;
     }
 }
 
+static std::optional<Subject> bakeableSubjectOf(BlockActor& actor);
+
 bool isLidMoving(ChestBlockActor const& actor) {
     return actor.mIsOpen || actor.mOpenness > 0 || actor.mOldOpenness > 0;
 }
 
+// When baking is switched off everything returns to vanilla the way a container does whose lid moves.
 std::optional<Subject> subjectOf(BlockActor& actor) {
-    Subject subject{&actor, {&actor, toCore(actor.mPosition.get())}};
+    auto subject = bakeableSubjectOf(actor);
+    if (subject && !gConfig.enabled) subject->state.animating = true;
+    return subject;
+}
+
+static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
+    Subject subject{
+        &actor,
+        {&actor, toCore(actor.mPosition.get())}
+    };
     switch (actor.mType) {
     case BlockActorType::Chest:
         if (!gConfig.chests) return std::nullopt;
@@ -316,12 +442,34 @@ std::optional<Subject> subjectOf(BlockActor& actor) {
         break;
     case BlockActorType::Bed:
         if (!gConfig.beds) return std::nullopt;
+        // The color arrives after the block, like the turn of a head and the designs of a pot.
+        subject.state.variant = static_cast<std::uint64_t>(static_cast<BedBlockActor&>(actor).mDyeColor);
         return subject;
     case BlockActorType::Skull:
         if (!gConfig.heads) return std::nullopt;
         // Powered dragon and piglin heads move their mouths and ears.
         subject.state.animating = gConfig.animations && static_cast<SkullBlockActor&>(actor).mIsDoingAnimation;
+        subject.state.variant =
+            std::bit_cast<std::uint32_t>(static_cast<float>(static_cast<SkullBlockActor&>(actor).mRotation));
         return subject;
+    case BlockActorType::Sign:
+    case BlockActorType::HangingSign: {
+        if (!gConfig.signs) return std::nullopt;
+        subject.textOnTop = hasText(static_cast<SignBlockActor&>(actor));
+        // Without the means to draw only the text, a sign that gets some has to leave the terrain again.
+        subject.state.variant = subject.textOnTop && !canHideBoards() ? 1 : 0;
+        return subject;
+    }
+    case BlockActorType::DecoratedPot: {
+        if (!gConfig.decoratedPots) return std::nullopt;
+        auto& pot               = static_cast<DecoratedPotBlockActor&>(actor);
+        subject.state.animating = gConfig.animations && pot.mAnimation != DecoratedPotAnimation::Idle;
+        std::uint64_t designs   = 0;
+        for (auto const& item : pot.mSherdItemNames.get())
+            designs = designs * 0x9E3779B97F4A7C15ull + std::hash<std::string>{}(item);
+        subject.state.variant = designs;
+        return subject;
+    }
     case BlockActorType::Bell:
         if (!gConfig.bells) return std::nullopt;
         subject.state.animating = gConfig.animations && static_cast<BellBlockActor&>(actor).mRinging;
@@ -344,6 +492,7 @@ std::optional<Subject> subjectOf(BlockActor& actor) {
 }
 
 std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block const& block) {
+    if (!gConfig.enabled) return {};
     // Item icons, held items and moving blocks use actors that are not in the world.
     if (region.getBlockEntity(actor.mPosition.get()) != &actor) return {};
     switch (actor.mType) {
@@ -353,6 +502,11 @@ std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block con
         return bellParts(static_cast<BellBlockActor&>(actor), block);
     case BlockActorType::Skull:
         return headParts(static_cast<SkullBlockActor&>(actor), block);
+    case BlockActorType::Sign:
+    case BlockActorType::HangingSign:
+        return signParts(static_cast<SignBlockActor&>(actor), block);
+    case BlockActorType::DecoratedPot:
+        return potParts(static_cast<DecoratedPotBlockActor&>(actor), block);
     default:
         return containerParts(region, static_cast<ChestBlockActor&>(actor), block);
     }

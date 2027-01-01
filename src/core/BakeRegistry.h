@@ -40,11 +40,11 @@ struct AtlasRect {
 
 // One block's share of a baked model. Immutable once published, except for the atomics.
 struct Part {
-    Pos         pos;
-    void const* block{}; // the block permutation this was made for
-    Shape       shape;
-    AtlasRect   atlas;
-    bool        keepsTerrain{}; // the block has terrain of its own next to the model, like the posts of a bell
+    Pos                                pos;
+    void const*                        block{}; // the block permutation this was made for
+    Shape                              shape;
+    std::array<AtlasRect, MaxTextures> textures; // as many as the model has
+    bool keepsTerrain{}; // the block has terrain of its own next to the model, like the posts of a bell
 
     std::atomic<bool>          wanted{true};
     std::atomic<std::int64_t>  bakedAt{0};  // ms, 0 while the latest build does not contain it
@@ -54,11 +54,12 @@ struct Part {
 using PartPtr = std::shared_ptr<Part>;
 
 struct ActorState {
-    void const* actor{};
-    Pos         pos;
-    void const* block{};
-    void const* paired{};
-    bool        animating{};
+    void const*   actor{};
+    Pos           pos;
+    void const*   block{};
+    void const*   paired{};
+    bool          animating{};
+    std::uint64_t variant{}; // everything else its look depends on, such as a color
 };
 
 struct RebuildRequest {
@@ -72,10 +73,11 @@ struct Settings {
     std::int64_t retryMs{3000};
     std::int64_t reconsiderMs{5000};
     int          maxAttempts{5};
+    bool         gentle{}; // no rebuild is urgent
     std::int64_t forgetMs{300000};
-    std::int64_t graceMs{400};     // how long an announced actor waits for the game's own rebuild
-    std::size_t  crowd{1000};      // from this many actors waiting for their first mesh, new ones are not drawn at all
-    std::int64_t crowdMs{3000};    // but only for this long
+    std::int64_t graceMs{400};  // how long an announced actor waits for the game's own rebuild
+    std::size_t  crowd{1000};   // from this many actors waiting for their first mesh, new ones are not drawn at all
+    std::int64_t crowdMs{3000}; // but only for this long
 };
 
 struct Counts {
@@ -101,6 +103,7 @@ public:
             record.pos       = state.pos;
             record.block     = state.block;
             record.paired    = state.paired;
+            record.variant   = state.variant;
             record.parts     = makeParts();
             record.createdAt = now;
             it               = mRecords.insert_or_assign(state.actor, std::move(record)).first;
@@ -123,6 +126,7 @@ public:
         record.pos         = state.pos;
         record.block       = state.block;
         record.paired      = state.paired;
+        record.variant     = state.variant;
         record.parts       = makeParts();
         record.createdAt   = now;
         record.lastSeen    = now;
@@ -190,7 +194,13 @@ public:
     // Drops actors that were not drawn for a while.
     void sweep(std::int64_t now);
 
-    // Takes everything out of the mesh again, for when baking is switched off.
+    // Takes everything out of the mesh bit by bit. Each one keeps its look until then, see visit().
+    void releaseGradually();
+
+    // True while anything of ours is on screen as terrain.
+    [[nodiscard]] bool isAnythingShown() const;
+
+    // Takes everything out of the mesh again.
     void releaseAll();
 
     // Forgets everything without asking for rebuilds, for when the world itself is gone.
@@ -216,6 +226,7 @@ private:
         Pos                  pos;
         void const*          block{};
         void const*          paired{};
+        std::uint64_t        variant{};
         std::vector<PartPtr> parts;
         std::int64_t         createdAt{};
         std::int64_t         lastSeen{};
@@ -224,7 +235,7 @@ private:
         int                  attempts{};
 
         [[nodiscard]] bool matches(ActorState const& s) const {
-            return pos == s.pos && block == s.block && paired == s.paired;
+            return pos == s.pos && block == s.block && paired == s.paired && variant == s.variant;
         }
     };
 
@@ -252,13 +263,15 @@ private:
                 mNext = it->second;
             }
             auto& entry = mEntries[mNext++];
-            if (entry.paired != state.paired || !(entry.pos == state.pos)) return false;
+            if (entry.paired != state.paired || entry.variant != state.variant || !(entry.pos == state.pos))
+                return false;
             entry.seenSeconds = static_cast<std::uint32_t>(now / 1000);
             return true;
         }
 
         void insert(ActorState const& state, std::int64_t now) {
-            Entry const entry{state.actor, state.paired, state.pos, static_cast<std::uint32_t>(now / 1000)};
+            Entry const
+                entry{state.actor, state.paired, state.variant, state.pos, static_cast<std::uint32_t>(now / 1000)};
             auto const [it, added] = mIndex.try_emplace(state.actor, static_cast<std::uint32_t>(mEntries.size()));
             if (added) mEntries.push_back(entry);
             else mEntries[it->second] = entry;
@@ -280,6 +293,7 @@ private:
         struct Entry {
             void const*   actor{};
             void const*   paired{};
+            std::uint64_t variant{};
             Pos           pos;
             std::uint32_t seenSeconds{};
         };

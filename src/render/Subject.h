@@ -16,8 +16,9 @@ namespace bbbe::render {
 // A block entity this mod can bake.
 struct Subject {
     BlockActor*      actor{};
-    core::ActorState state;      // without the block
-    bool             trailing{}; // the half of a double chest that draws nothing; the state is that of the other half
+    core::ActorState state;       // without the block
+    bool             trailing{};  // the half of a double chest that draws nothing; the state is that of the other half
+    bool             textOnTop{}; // a sign: the game still has to draw its text, see HiddenBoard
     bool             signalsChange{true}; // false if only looking at it every frame tells that it started to move
 };
 
