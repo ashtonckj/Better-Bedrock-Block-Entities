@@ -25,6 +25,33 @@ std::vector<FlagPiece> cut(std::vector<Tint> const& pixels, float levels) {
             for (int x = 0; x < FlagWidth; ++x)
                 colors[at(x, y)] =
                     rounded(pixels[static_cast<std::size_t>(y * FlagWidth * 2 + side * FlagWidth + x)], levels);
+        if (side == 0) {
+            // The thin edges continue the colors of the front.
+            auto const edge = [&](FlagSide where, int length, auto&& pixel) {
+                for (int from = 0, to = 0; from < length; from = to) {
+                    auto const color = colors[pixel(from)];
+                    while (to < length && colors[pixel(to)] == color) ++to;
+                    bool const upright = where == FlagSide::Left || where == FlagSide::Right;
+                    auto const byte    = [](int v) { return static_cast<std::uint8_t>(v); };
+                    pieces.push_back(
+                        upright
+                            ? FlagPiece{byte(where == FlagSide::Left ? 0 : FlagWidth - 1), byte(from), 1, byte(to - from), where, color}
+                            : FlagPiece{
+                                  byte(from),
+                                  byte(where == FlagSide::Top ? 0 : FlagHeight - 1),
+                                  byte(to - from),
+                                  1,
+                                  where,
+                                  color
+                              }
+                    );
+                }
+            };
+            edge(FlagSide::Left, FlagHeight, [&](int y) { return at(0, y); });
+            edge(FlagSide::Right, FlagHeight, [&](int y) { return at(FlagWidth - 1, y); });
+            edge(FlagSide::Top, FlagWidth, [&](int x) { return at(x, 0); });
+            edge(FlagSide::Bottom, FlagWidth, [&](int x) { return at(x, FlagHeight - 1); });
+        }
         for (int y = 0; y < FlagHeight; ++y)
             for (int x = 0; x < FlagWidth; ++x) {
                 if (used[at(x, y)]) continue;
@@ -45,7 +72,7 @@ std::vector<FlagPiece> cut(std::vector<Tint> const& pixels, float levels) {
                      static_cast<std::uint8_t>(y),
                      static_cast<std::uint8_t>(right - x),
                      static_cast<std::uint8_t>(bottom - y),
-                     side == 1,
+                     side == 1 ? FlagSide::Back : FlagSide::Front,
                      color}
                 );
             }

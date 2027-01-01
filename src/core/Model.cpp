@@ -326,38 +326,44 @@ constexpr Model DecoratedPot{
 constexpr Vec3f FlagMin{-10, -32, -2}, FlagSize{20, 40, 1}, FlagPivot{0, -32, 0};
 constexpr float FlagTilt = -0.0125f * 3.14159265f;
 
-constexpr Cuboid FlagEdges =
-    tilted(without(whole(FlagMin, FlagSize, 0, 0), bit(Front) | bit(Back)), FlagTilt, 0, FlagPivot);
-constexpr Cuboid BannerBar = whole({-10, -32, -1}, {20, 2, 2}, 0, 42);
+constexpr Cuboid BannerBar   = whole({-10, -32, -1}, {20, 2, 2}, 0, 42);
+constexpr float  BannerScale = 0.643f; // measured in a recording, like the offsets in banner()
 
 constexpr Model StandingBanner{
-    {{FlagEdges, BannerBar, whole({-1, -30, -1}, {2, 42, 2}, 44, 0)}},
-    3,
+    {{BannerBar, whole({-1, -30, -1}, {2, 42, 2}, 44, 0)}},
+    2,
     {64, 64},
     -1,
-    2.0f / 3,
+    BannerScale,
     {0, 0, 0},
 };
 
 constexpr Model WallBanner{
-    {{FlagEdges, BannerBar}},
-    2,
+    {{BannerBar}},
+    1,
     {64, 64},
     -1,
-    2.0f / 3,
+    BannerScale,
     {0, 0, 0}
 };
 
 Cuboid flagCuboid(FlagPiece const& piece, std::uint8_t texture) {
-    Cuboid c = FlagEdges;
+    Cuboid cloth = tilted(whole(FlagMin, FlagSize, 0, 0), FlagTilt, 0, FlagPivot);
     // Seen from behind, left is right.
-    float const x = piece.back ? static_cast<float>(FlagSize.x) - piece.x - piece.width : piece.x;
-    c.min         = {FlagMin.x + x, FlagMin.y + piece.y, FlagMin.z};
-    c.max         = {c.min.x + piece.width, c.min.y + piece.height, FlagMin.z + FlagSize.z};
-    c.hidden      = allBut({piece.back ? Back : Front});
-    c.tint        = piece.tint;
-    c.texture     = texture;
-    return c;
+    float const x = piece.side == FlagSide::Back ? FlagSize.x - piece.x - piece.width : piece.x;
+    Vec3f const min{FlagMin.x + x, FlagMin.y + piece.y, FlagMin.z};
+    // Where corners of one piece meet the side of another, rounding can leave a gap of a pixel on the screen through
+    // which the sky shines. Pieces that overlap a little have no gaps.
+    constexpr float Overlap = 0.05f;
+    Vec3f const     limit   = cloth.max;
+    cloth.min               = {std::max(min.x - Overlap, FlagMin.x), std::max(min.y - Overlap, FlagMin.y), min.z};
+    cloth.max =
+        {std::min(min.x + piece.width + Overlap, limit.x), std::min(min.y + piece.height + Overlap, limit.y), limit.z};
+    constexpr ModelFace Faces[]{Front, Back, XMin, XMax, Top, Bottom};
+    cloth.hidden  = allBut({Faces[static_cast<std::size_t>(piece.side)]});
+    cloth.tint    = piece.tint;
+    cloth.texture = texture;
+    return cloth;
 }
 
 constexpr Model const& modelOf(ModelKind kind) {
@@ -439,14 +445,7 @@ Vec2f potTexel(ModelFace face, Vec3f const& p) {
 std::optional<Cuboid> cuboidOf(Shape const& shape, int index) {
     auto const& model = modelOf(shape.kind);
     if (index < 0) return std::nullopt;
-    if (index < model.count) {
-        auto cuboid = model.cuboids[static_cast<std::size_t>(index)];
-        if (shape.flag && index == 0) { // the edges
-            cuboid.tint    = shape.flag->base;
-            cuboid.texture = shape.flag->texture;
-        }
-        return cuboid;
-    }
+    if (index < model.count) return model.cuboids[static_cast<std::size_t>(index)];
     auto const piece = static_cast<std::size_t>(index - model.count);
     if (!shape.flag || piece >= shape.flag->pieces.size()) return std::nullopt;
     return flagCuboid(shape.flag->pieces[piece], shape.flag->texture);
@@ -720,9 +719,9 @@ Shape sign(ModelKind kind, float degrees) {
 
 Shape banner(ModelKind kind, float degrees, std::shared_ptr<Flag const> flag) {
     auto shape = sign(kind, degrees);
-    // Reaches far into the block below.
-    if (kind == ModelKind::WallBanner) shape.offset = {0, -0.9792f, -0.4375f};
-    shape.flag = std::move(flag);
+    // The one on a wall reaches far into the block below.
+    shape.offset = kind == ModelKind::WallBanner ? Vec3f{0, -0.981f, -0.4375f} : Vec3f{0, -0.033f, 0};
+    shape.flag   = std::move(flag);
     return shape;
 }
 

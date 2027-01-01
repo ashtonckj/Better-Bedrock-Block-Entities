@@ -205,7 +205,7 @@ std::shared_ptr<core::Flag const> paintFlag(BannerBlockActor const& banner) {
         flag->texture = IllagerTexture;
         flag->pieces  = core::cutFlag({}, {});
     } else {
-        flag->base = dye(banner.mBaseColor);
+        auto const                   base = dye(banner.mBaseColor);
         std::vector<core::FlagLayer> layers;
         if (!banner.mPatterns->empty()) {
             // In memory patterns are numbers whose meaning depends on the game version; when saved they are codes.
@@ -219,7 +219,7 @@ std::shared_ptr<core::Flag const> paintFlag(BannerBlockActor const& banner) {
                 layers.push_back({pattern, dye(static_cast<int>(layer["Color"].get<IntTag>()))});
             }
         }
-        flag->pieces = core::cutFlag(flag->base, layers);
+        flag->pieces = core::cutFlag(base, layers);
     }
     if (gFinished.size() > 2000) gFinished.clear();
     gFinished.emplace(variant, flag);

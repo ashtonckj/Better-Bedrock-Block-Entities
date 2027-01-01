@@ -100,15 +100,17 @@ struct Tint {
     bool operator==(Tint const&) const = default;
 };
 
-// A rectangle of one color on the cloth of a banner, in pixels from its top left corner as seen from that side.
+// A rectangle of one color on the cloth of a banner, in pixels from its top left corner as seen from that side. Pieces
+// of the edges are given by the pixels of the front they are next to.
+enum class FlagSide : std::uint8_t { Front, Back, Left, Right, Top, Bottom };
+
 struct FlagPiece {
     std::uint8_t x{}, y{}, width{}, height{};
-    bool         back{};
+    FlagSide     side{};
     Tint         tint;
 };
 
 struct Flag {
-    Tint                   base; // for the edges
     std::vector<FlagPiece> pieces;
     std::uint8_t           texture{};
 };
