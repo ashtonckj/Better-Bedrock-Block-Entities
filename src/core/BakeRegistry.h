@@ -144,6 +144,16 @@ public:
         return static_cast<std::size_t>(middle - list.begin());
     }
 
+    // True if everything in a list is on screen as terrain and at rest.
+    template <class List, class Describe>
+    [[nodiscard]] bool allResting(List const& list, Describe&& describe) {
+        std::lock_guard const guard(mRecordMutex);
+        return std::all_of(list.begin(), list.end(), [&](auto const& entry) {
+            std::optional<ActorState> const state = describe(entry);
+            return state && !state->animating && isResting(*state);
+        });
+    }
+
     [[nodiscard]] bool rests(ActorState const& state) {
         std::lock_guard const guard(mRecordMutex);
         return isResting(state);

@@ -104,10 +104,12 @@ void testQuads() {
     for (int f = 0; f < 4; ++f) {
         shapes.push_back({ModelKind::Bed, 0, bedRotation(static_cast<Horizontal>(f))});
         shapes.push_back({ModelKind::Bed, 1, bedRotation(static_cast<Horizontal>(f))});
-        shapes.push_back(wallHead(static_cast<Horizontal>(f)));
+        for (auto const kind : {ModelKind::MobHead, ModelKind::PlayerHead, ModelKind::DragonHead, ModelKind::PiglinHead}) {
+            shapes.push_back(wallHead(kind, static_cast<Horizontal>(f)));
+            shapes.push_back(floorHead(kind, static_cast<float>(f) * 22.5f));
+        }
     }
     shapes.push_back({ModelKind::Bell, 0, bellRotation()});
-    shapes.push_back(floorHead(22.5f));
     for (auto const& shape : shapes) {
         for (int c = 0; c < cuboidCount(shape.kind); ++c) {
             auto const bounds = cuboidBounds(shape, c);
@@ -119,7 +121,9 @@ void testQuads() {
                 CHECK(quad.has_value());
                 if (!quad) continue;
                 visible += quad->visible;
-                for (auto const& uv : quad->uv) CHECK(uv.u >= 0 && uv.u <= 1 && uv.v >= 0 && uv.v <= 1);
+                for (auto const& uv : quad->uv) CHECK(uv.u > -1e-5f && uv.u < 1.00001f && uv.v > -1e-5f && uv.v < 1.00001f);
+                if (!isMoved(shape, c))
+                    for (int i = 0; i < 4; ++i) CHECK(near(quad->corners[i].x, face[i].x) && near(quad->corners[i].y, face[i].y));
                 // Same corners in another order and slightly off must give the same texture coordinates.
                 std::array<Vec3f, 4> moved{face[2], face[3], face[0], face[1]};
                 for (auto& p : moved) p.y += 0.004f; // off the exact corners, as in far away places
@@ -144,6 +148,19 @@ void testQuads() {
     auto const front = mapQuad(south, 0, faces[3], 1e-3f);
     CHECK(near(front->uv[0].u * 64, 14) && near(front->uv[0].v * 64, 43));
     CHECK(near(front->uv[2].u * 64, 28) && near(front->uv[2].v * 64, 34));
+}
+
+// The space all final quads of a shape take up.
+Box extentOf(Shape const& shape) {
+    Box extent{{99, 99, 99}, {-99, -99, -99}};
+    for (int c = 0; c < cuboidCount(shape.kind); ++c)
+        for (auto const& face : facesOf(*cuboidBounds(shape, c)))
+            for (auto const& p : mapQuad(shape, c, face, 1e-3f)->corners)
+                for (int axis = 0; axis < 3; ++axis) {
+                    extent.min[axis] = std::min(extent.min[axis], p[axis]);
+                    extent.max[axis] = std::max(extent.max[axis], p[axis]);
+                }
+    return extent;
 }
 
 void testBedsBellsAndHeads() {
@@ -171,19 +188,29 @@ void testBedsBellsAndHeads() {
         CHECK(headLegs == 2 && footLegs == 2);
 
         // The face of a head on a wall looks away from the wall, which is behind it.
-        auto const  shape = wallHead(direction);
-        auto const  box   = bounds(shape, 0);
-        Vec3f const centre{(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, (box.min.z + box.max.z) / 2};
-        auto const  c     = turned(shape, centre);
-        auto const  front = turnedDirection(shape, {0, 0, -1});
+        auto const  shape = wallHead(ModelKind::MobHead, direction);
+        auto const  box   = extentOf(shape);
+        Vec3f const c{(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, (box.min.z + box.max.z) / 2};
+        auto const  front = movedDirection(shape, 0, {0, 0, -1});
         auto const  south = chestRotation(direction).apply({0, 0, 1});
         CHECK(near(front.x, south.x) && near(front.z, south.z));
         CHECK(near(c.x, 0.5f - 0.24f * south.x) && near(c.y, 0.5f) && near(c.z, 0.5f - 0.24f * south.z));
     }
-    auto const floor = bounds(floorHead(0), 0);
+    auto const floor = extentOf(floorHead(ModelKind::MobHead, 0));
     CHECK(near(floor.min.y, 0) && near(floor.max.y, 0.5f) && near(floor.min.x, 0.25f));
-    auto const east = turnedDirection(floorHead(90), {0, 0, -1}); // placed by a player looking west
+    auto const east = movedDirection(floorHead(ModelKind::MobHead, 90), 0, {0, 0, -1}); // placed by a player looking west
     CHECK(near(east.x, 1) && near(east.z, 0));
+    // A dragon head stands on the ground and reaches far out of its block; what the game tessellates does not.
+    auto const dragon = extentOf(floorHead(ModelKind::DragonHead, 0));
+    CHECK(dragon.min.y > -0.16f && dragon.min.y < 0.01f); // the tip of the open jaw dips a little
+    CHECK(dragon.min.z < -0.6f && dragon.max.z < 1);
+    for (int c = 0; c < cuboidCount(ModelKind::DragonHead); ++c) {
+        auto const box = bounds(floorHead(ModelKind::DragonHead, 45), c);
+        for (int axis = 0; axis < 3; ++axis) CHECK(box.min[axis] > -0.002f && box.max[axis] < 1.002f);
+        CHECK(isMoved(floorHead(ModelKind::DragonHead, 45), c));
+    }
+    CHECK(!isMoved(chest(Horizontal::West), 0) && !isMoved(floorHead(ModelKind::MobHead, 0), 0));
+    CHECK(near(extentOf(floorHead(ModelKind::PiglinHead, 0)).min.y, 0));
     CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 0).max.y, 13.0f / 16));
     CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 1).min.y, 4.0f / 16));
 }
@@ -445,6 +472,13 @@ void testPartition() {
     });
     std::sort(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(active));
     CHECK(active == 4 && (std::vector<int>(list.begin(), list.begin() + 4) == std::vector<int>{1, 2, 4, 9}));
+    auto const describe = [&](int i) -> std::optional<ActorState> {
+        if (i == 9) return std::nullopt;
+        return ActorState{&actors[i], posOf(i), nullptr, nullptr, false};
+    };
+    CHECK(world.registry.allResting(std::vector<int>{0, 2, 3}, describe));
+    CHECK(!world.registry.allResting(std::vector<int>{0, 1}, describe)); // not baked
+    CHECK(!world.registry.allResting(std::vector<int>{0, 9}, describe)); // something else, say a furnace
     // At rest on screen counts as in use, however long nobody asks for it.
     world.registry.sweep(world.registry.settings.forgetMs + 1);
     CHECK(world.registry.counts().tracked == 3);
@@ -570,7 +604,7 @@ void dump() {
                 if (!quad || !quad->visible) continue;
                 std::printf("%s", name);
                 for (int i = 0; i < 4; ++i) {
-                    auto const p = turned(shape, face[i]);
+                    auto const& p = quad->corners[i];
                     std::printf(
                         " %g %g %g %g %g",
                         p.x + offset.x,
@@ -597,8 +631,11 @@ void dump() {
         auto const ahead     = secondHalfOffset(static_cast<Horizontal>((f + 1) % 4));
         print(("bed" + std::to_string(f)).c_str(), {ModelKind::Bed, 0, r}, ahead);
         print(("bed" + std::to_string(f)).c_str(), {ModelKind::Bed, 1, r}, {});
-        print(("wall" + std::to_string(f)).c_str(), wallHead(direction), {});
-        print(("head" + std::to_string(f)).c_str(), floorHead(static_cast<float>(f) * 22.5f), {});
+        print(("wall" + std::to_string(f)).c_str(), wallHead(ModelKind::MobHead, direction), {});
+        print(("head" + std::to_string(f)).c_str(), floorHead(ModelKind::MobHead, static_cast<float>(f) * 22.5f), {});
+        print(("dragon" + std::to_string(f)).c_str(), floorHead(ModelKind::DragonHead, static_cast<float>(f) * 22.5f), {});
+        print(("piglin" + std::to_string(f)).c_str(), floorHead(ModelKind::PiglinHead, static_cast<float>(f) * 22.5f), {});
+        print(("steve" + std::to_string(f)).c_str(), wallHead(ModelKind::PlayerHead, direction), {});
     }
     print("bell0", {ModelKind::Bell, 0, bellRotation()}, {});
     for (int f = 0; f < 6; ++f)

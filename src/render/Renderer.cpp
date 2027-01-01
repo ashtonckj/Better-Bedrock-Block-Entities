@@ -9,6 +9,7 @@
 #include "ll/api/memory/Hook.h"
 #include "ll/api/service/TargetedBedrock.h"
 #include "mc/client/game/ClientInstance.h"
+#include "mc/client/network/LegacyClientNetworkHandler.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/client/renderer/Tessellator.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
@@ -24,6 +25,8 @@
 #include "mc/deps/minecraft_renderer/framebuilder/dragon/RenderMetadata.h"
 #include "mc/deps/minecraft_renderer/renderer/MaterialPtr.h"
 #include "mc/deps/minecraft_renderer/resources/ClientTexture.h"
+#include "mc/network/packet/BlockActorDataPacket.h"
+#include "mc/network/packet/BlockEventPacket.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/block/Block.h"
@@ -164,6 +167,10 @@ struct Column {
     std::size_t       size{};
     std::size_t       awake{};
     bool              dirty{true};
+    // The same for the list of block entities that get ticks.
+    void const* tickData{};
+    std::size_t tickSize{};
+    bool        ticksIdle{}; // all of them are at rest
 };
 
 struct ColumnPos {
@@ -177,7 +184,6 @@ struct ColumnHash {
 };
 
 std::unordered_map<ColumnPos, Column, ColumnHash> gColumns; // main thread
-std::size_t                                       gNextCheck{};
 
 void touchColumn(core::Pos const& block) {
     auto const it = gColumns.find({block.x >> 4, block.z >> 4});
@@ -206,7 +212,15 @@ public:
                     touchColumn({(pos.x + dx) * 16, 0, (pos.z + dz) * 16});
             }
             ++it;
-            if (column.dirty) column = {chunk, list.data(), list.size(), sortByRest(list), false};
+            if (column.dirty) {
+                auto& ticking    = chunk->mBlockEntities->mVanillaTickBlockActorComponents.get();
+                column           = {chunk, list.data(), list.size(), sortByRest(list), false};
+                column.tickData  = ticking.data();
+                column.tickSize  = ticking.size();
+                column.ticksIdle = gRegistry.allResting(ticking, [](auto const& entry) {
+                    return restOf(entry.mComponent->getBlockActor());
+                });
+            }
             if (column.awake < column.size) cut(list, column.awake);
         }
     }
@@ -231,11 +245,15 @@ private:
     static_assert(sizeof(RenderComponents) == sizeof(Bounds) && sizeof(Entry) == sizeof(void*));
 
     static std::size_t sortByRest(RenderComponents& list) {
-        return gRegistry.partitionResting(list, [](Entry const& component) -> std::optional<core::ActorState> {
-            auto const subject = subjectOf(component->getBlockActor());
-            if (!subject || !subject->signalsChange) return std::nullopt;
-            return subject->state;
+        return gRegistry.partitionResting(list, [](Entry const& component) {
+            return restOf(component->getBlockActor());
         });
+    }
+
+    static std::optional<core::ActorState> restOf(BlockActor& actor) {
+        auto const subject = subjectOf(actor);
+        if (!subject || !subject->signalsChange) return std::nullopt;
+        return subject->state;
     }
 
     void cut(RenderComponents& list, std::size_t awake) {
@@ -525,7 +543,9 @@ LL_TYPE_INSTANCE_HOOK(
     requestRebuilds(0);
 }
 
-// Only measured, see ChestTickHook for what is done about it.
+// On the client a tick moves lids and the like, for which something at rest has no use. A chunk in which everything is at
+// rest is skipped, except for one tick in 16 in case there is more to it. That turn also looks for changes that went
+// unnoticed, so those do not last.
 LL_TYPE_INSTANCE_HOOK(
     TickBlockActorsHook,
     ll::memory::HookPriority::Normal,
@@ -536,7 +556,51 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     if (!onMainThread()) return origin(region);
     Timer const timer(gStats.tickNs, gTickDepth);
+    auto const  it = gColumns.find({mPosition->x, mPosition->z});
+    if (!active() || it == gColumns.end() || it->second.chunk != this) return origin(region);
+    auto&      column = it->second;
+    auto const turn   = ((gTicks + mPosition->x * 5 + mPosition->z * 3) & 15) == 0;
+    if (gConfig.skipIdleTicks && !turn && !column.dirty && column.ticksIdle) {
+        auto const& ticking = mBlockEntities->mVanillaTickBlockActorComponents.get();
+        if (ticking.data() == column.tickData && ticking.size() == column.tickSize) return;
+    }
+    if (turn) column.dirty = true;
     origin(region);
+}
+
+// The server tells clients with these packets that a lid moves, a bell rings or a head is powered. It is the earliest
+// moment to wake up the chunk; without it that would wait for the next turn, which is also what happens if it is missed.
+LL_TYPE_INSTANCE_HOOK(
+    BlockEventHook,
+    ll::memory::HookPriority::Normal,
+    LegacyClientNetworkHandler,
+    static_cast<void (LegacyClientNetworkHandler::*)(NetworkIdentifier const&, BlockEventPacket const&)>(
+        &LegacyClientNetworkHandler::$handle
+    ),
+    void,
+    NetworkIdentifier const& source,
+    BlockEventPacket const&  packet
+) {
+    auto const pos = toCore(packet.mPos.get());
+    origin(source, packet);
+    if (onMainThread()) touchColumn(pos);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    BlockActorDataHook,
+    ll::memory::HookPriority::Normal,
+    LegacyClientNetworkHandler,
+    static_cast<void (LegacyClientNetworkHandler::*)(NetworkIdentifier const&, std::shared_ptr<BlockActorDataPacket>)>(
+        &LegacyClientNetworkHandler::$handle
+    ),
+    void,
+    NetworkIdentifier const&              source,
+    std::shared_ptr<BlockActorDataPacket> packet
+) {
+    std::optional<core::Pos> pos;
+    if (packet) pos = toCore(packet->mPos.get());
+    origin(source, std::move(packet));
+    if (pos && onMainThread()) touchColumn(*pos);
 }
 
 // tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does is
@@ -732,6 +796,8 @@ using AllHooks = HookSet<
     ChestTickHook,
     FrameHook,
     TickBlockActorsHook,
+    BlockEventHook,
+    BlockActorDataHook,
     DrawCameraHook,
     DrawPlayerHook,
     RenderBlockActorHook,
@@ -763,7 +829,7 @@ void tick() {
     static unsigned reportedKinds = 0;
     if (auto const broken = gBrokenKinds.load(); broken != reportedKinds) {
         reportedKinds = broken;
-        logger().error("Unexpected chunk mesh data for block model types {:#b}; those stay vanilla", broken);
+        logger().error("Unexpected chunk mesh data for block model types {:#x}; those stay vanilla", broken);
         gRegistry.releaseAll();
     }
 
@@ -781,8 +847,6 @@ void tick() {
 
     ++gStats.ticks;
     if (++gTicks % 20 == 0) gLastSecond = std::exchange(gStats, {});
-    // Changes that went unnoticed must not last, so the lists are sorted again one after the other.
-    if (!gColumns.empty()) std::next(gColumns.begin(), static_cast<std::ptrdiff_t>(++gNextCheck % gColumns.size()))->second.dirty = true;
     if (gTicks % 200 == 0) {
         gRegistry.sweep(nowMs());
         if (!gReportedGiveUp && gRegistry.counts().givenUp > 0) {

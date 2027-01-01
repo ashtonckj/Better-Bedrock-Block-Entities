@@ -10,10 +10,10 @@ struct Config {
     bool shulkerBoxes = true;
     bool beds         = true;
     bool bells        = true;
-    bool heads        = true; // skeleton, wither skeleton, zombie and creeper
+    bool heads        = true;
     // false keeps opened containers in the mesh, so lids never move but nothing is ever rebuilt for them.
     bool animations = true;
-    // Skips most of the updates of shut chests on the client, where all they do is move the lid.
+    // Skips most client-side updates of baked block entities, where all they do is move lids and the like.
     bool skipIdleTicks = true;
     // Sub-chunks rebuilt per game tick at most (20 ticks per second), not counting containers that open or close.
     int rebuildsPerTick = 16;

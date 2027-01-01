@@ -21,8 +21,8 @@ is shared with that mod.
 | Shulker boxes, all colors and directions          | Yes                |
 | Beds, all colors                                  | Yes                |
 | Bells                                             | Yes                |
-| Skeleton, wither skeleton, zombie, creeper heads  | Yes                |
-| Signs, banners, pots, other heads, ...            | Not yet, vanilla   |
+| Heads and skulls of all kinds                     | Yes                |
+| Signs, banners, decorated pots, ...               | Not yet, vanilla   |
 
 ## Requirements
 
@@ -63,9 +63,9 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `shulkerBoxes`    | `true`  | Shulker boxes                                                                         |
 | `beds`            | `true`  | Beds                                                                                  |
 | `bells`           | `true`  | Bells                                                                                 |
-| `heads`           | `true`  | Skeleton, wither skeleton, zombie and creeper heads                                   |
+| `heads`           | `true`  | Heads and skulls of all kinds                                                         |
 | `animations`      | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
-| `skipIdleTicks`   | `true`  | Skips most client-side updates of shut chests, where all they do is move the lid      |
+| `skipIdleTicks`   | `true`  | Skips most client-side updates of baked block entities, which only move lids and such |
 | `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
 
 ## Known limits
