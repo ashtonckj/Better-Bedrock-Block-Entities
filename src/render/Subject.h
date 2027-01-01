@@ -36,6 +36,20 @@ void configureSubjects(Config const& config);
 // Empty if this one has to stay vanilla.
 [[nodiscard]] std::vector<core::PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block const& block);
 
+// The same for the moment `alpha` between two ticks, with lids and the like where they are then. Empty for everything
+// that does not move on its own, or if the game has to draw it.
+[[nodiscard]] std::vector<core::PartPtr>
+makeMovingParts(BlockSource& region, BlockActor& actor, Block const& block, float alpha);
+
+// Pistons count as moving until some ticks after they stopped, so the time has to be known.
+void setSubjectTime(int ticks);
+
+// Identifies what a piston is doing, 0 for everything else.
+[[nodiscard]] unsigned pistonActivity(BlockActor const& actor);
+
+// The server told that this piston is about to move.
+void wakePiston(BlockActor const& actor);
+
 // Some blocks are measured when the game draws them, and have no parts before that. True once this is settled.
 [[nodiscard]] bool isReadyToBake(BlockActor const& actor, Block const& block);
 

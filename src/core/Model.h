@@ -57,6 +57,8 @@ enum class ModelKind : std::uint8_t {
     SittingGolem,
     RunningGolem,
     StarGolem,
+    PistonHead, // in front of the body, in the same block
+    PistonArm,  // stretched out, in the block in front of the body
 };
 
 // Horizontal directions in the order of the game's Direction::Type.
@@ -127,6 +129,8 @@ struct Shape {
     Vec3f                       offset{};             // moves the model, in blocks
     float                       yawSin{0}, yawCos{1}; // turns the finished model around the vertical axis of the block
     std::shared_ptr<Flag const> flag{};               // only for banners
+    bool                        moving{};             // drawn on its own instead of being part of the terrain
+    float                       motion{}; // how far a lid is open, 0..1, or for how many ticks a head has been moving
     std::optional<Placement>    placement{}; // overrides all of the above, except that it still has to be about right
 };
 
@@ -148,6 +152,18 @@ inline constexpr int MaxTextures = 5; // of one model, see MappedQuad::texture
 
 // A copper golem statue.
 [[nodiscard]] Shape golem(ModelKind kind, Horizontal facing);
+
+// `facing` is where the head points.
+[[nodiscard]] Shape piston(ModelKind kind, Face facing);
+
+// Turns the whole model around a point, both in block space: first around x, then y, then z.
+[[nodiscard]] Shape turned(Shape shape, Vec3f pivot, Vec3f radians);
+
+// A bell `ticks` after it was hit. It first swings towards `direction`.
+[[nodiscard]] Shape ringing(Shape bell, Horizontal direction, float ticks);
+
+// A decorated pot after something was put in, or was refused; `progress` is 0..1.
+[[nodiscard]] Shape wobbling(Shape pot, bool success, float progress);
 
 // Texture 0 is the clay of the pot, 1 to 4 are its sides in the game's order: back, left, right, front.
 [[nodiscard]] Shape decoratedPot(Horizontal front);

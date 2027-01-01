@@ -499,8 +499,32 @@ Model const StarGolem = golemModel({
     {{0.65f, 0.5f, -2}, {4, 5, 4}, 16, 27, 0, {2.65f, 3, 0}, {0, 0, -15}},
 });
 
+// ---- pistons ----
+
+// The game's model of the arm, with the head at the top. The shaft consists of two parts that slide into each other, of
+// which the thick one ends in the body, 4 pixels into the next block.
+constexpr Model PistonHead{
+    {{without(whole({0, 0, 0}, {16, 4, 16}, 0, 0), bit(Bottom))}},
+    1,
+    {128, 32}
+};
+
+constexpr Model PistonArm{
+    {{
+        whole({0, 0, 0}, {16, 4, 16}, 0, 0),
+        without(whole({6, 4, 6}, {4, 8, 4}, 64, 0), bit(Top) | bit(Bottom)),
+        without(whole({5, 12, 5}, {6, 8, 6}, 64, 18), bit(Bottom)),
+    }},
+    3,
+    {128, 32},
+};
+
 Model const& modelOf(ModelKind kind) {
     switch (kind) {
+    case ModelKind::PistonHead:
+        return PistonHead;
+    case ModelKind::PistonArm:
+        return PistonArm;
     case ModelKind::StandingGolem:
         return StandingGolem;
     case ModelKind::SittingGolem:
@@ -583,10 +607,61 @@ Vec2f potTexel(ModelFace face, Vec3f const& p) {
     return {};
 }
 
+// ---- motion ----
+
+constexpr float Pi = 3.14159265f;
+
+// Changes a cuboid from how it looks at rest to how it looks while the model moves.
+void animate(Cuboid& c, Shape const& shape, int index) {
+    switch (shape.kind) {
+    case ModelKind::SingleChest:
+    case ModelKind::DoubleChest: {
+        if (index == 0) { // the lid does not cover the topmost row any more
+            c.min.y  = c.texMin.y;
+            c.hidden = 0;
+            break;
+        }
+        float const closed = 1 - shape.motion;
+        c                  = tilted(c, -(1 - closed * closed * closed) * Pi / 2, 0, {0, 7, 15});
+        if (index == 1) c.hidden = 0;
+        break;
+    }
+    case ModelKind::ShulkerBox: {
+        if (index >= 5) {
+            c.hidden = static_cast<std::uint8_t>(c.hidden & ~bit(Top));
+            break;
+        }
+        if (index == 0) c.hidden = 0;
+        float const angle = shape.motion * 1.5f * Pi, sin = std::sin(angle), cos = std::cos(angle);
+        float const pose[3][4]{
+            {cos,  0, sin, 8 - 8 * (cos + sin)},
+            {0,    1, 0,   -8 * shape.motion  },
+            {-sin, 0, cos, 8 - 8 * (cos - sin)}
+        };
+        c.posed = true;
+        for (int r = 0; r < 3; ++r) std::copy_n(pose[r], 4, c.pose[r]);
+        break;
+    }
+    case ModelKind::DragonHead:
+        if (index == 6) c.tilt = (std::sin(shape.motion * Pi * 0.2f) + 1) * 0.2f;
+        break;
+    case ModelKind::PiglinHead:
+        if (index == 4) c.tilt = -(std::cos(shape.motion * Pi * 0.24f * 1.2f) + 2.5f) * 0.2f;
+        if (index == 5) c.tilt = (std::cos(shape.motion * Pi * 0.24f) + 2.5f) * 0.2f;
+        break;
+    default:
+        break;
+    }
+}
+
 std::optional<Cuboid> cuboidOf(Shape const& shape, int index) {
     auto const& model = modelOf(shape.kind);
     if (index < 0) return std::nullopt;
-    if (index < model.count) return model.cuboids[static_cast<std::size_t>(index)];
+    if (index < model.count) {
+        auto cuboid = model.cuboids[static_cast<std::size_t>(index)];
+        if (shape.moving) animate(cuboid, shape, index);
+        return cuboid;
+    }
     auto const piece = static_cast<std::size_t>(index - model.count);
     if (!shape.flag || piece >= shape.flag->pieces.size()) return std::nullopt;
     return flagCuboid(shape.flag->pieces[piece], shape.flag->texture);
@@ -883,6 +958,69 @@ Shape golem(ModelKind kind, Horizontal facing) {
     shape.yawSin        = std::sin(radians);
     shape.yawCos        = std::cos(radians);
     return shape;
+}
+
+Shape piston(ModelKind kind, Face facing) { return {kind, 0, shulkerRotation(facing)}; }
+
+Shape turned(Shape shape, Vec3f pivot, Vec3f radians) {
+    // Where the origin and the axes of the model go without the turn.
+    Vec3f const origin = place(shape, Cuboid{}, {});
+    Vec3f const axes[]{
+        place(shape, Cuboid{}, {1, 0, 0}),
+        place(shape, Cuboid{}, {0, 1, 0}),
+        place(shape, Cuboid{}, {0, 0, 1})
+    };
+    auto const turn = [&](Vec3f p) {
+        for (int axis = 0; axis < 3; ++axis) {
+            int const   a = (axis + 1) % 3, b = (axis + 2) % 3;
+            float const s = std::sin(radians[axis]), k = std::cos(radians[axis]), pa = p[a], pb = p[b];
+            p[a] = pa * k - pb * s;
+            p[b] = pa * s + pb * k;
+        }
+        return p;
+    };
+    Placement   result;
+    Vec3f const moved = turn({origin.x - pivot.x, origin.y - pivot.y, origin.z - pivot.z});
+    for (int column = 0; column < 3; ++column) {
+        auto const& axis = axes[column];
+        auto const  d    = turn({axis.x - origin.x, axis.y - origin.y, axis.z - origin.z});
+        for (int row = 0; row < 3; ++row) result.m[row][column] = d[row];
+    }
+    for (int row = 0; row < 3; ++row) result.m[row][3] = moved[row] + pivot[row];
+    shape.placement = result;
+    return shape;
+}
+
+Shape ringing(Shape bell, Horizontal direction, float ticks) {
+    float const swing = std::sin(ticks / Pi) / (4 + ticks / 3);
+    Vec3f       radians;
+    switch (direction) {
+    case Horizontal::South:
+        radians.x = -swing;
+        break;
+    case Horizontal::North:
+        radians.x = swing;
+        break;
+    case Horizontal::West:
+        radians.z = -swing;
+        break;
+    case Horizontal::East:
+        radians.z = swing;
+        break;
+    }
+    return turned(std::move(bell), {0.5f, 0.75f, 0.5f}, radians);
+}
+
+Shape wobbling(Shape pot, bool success, float progress) {
+    Vec3f radians;
+    if (success) {
+        float const t = progress * 2 * Pi;
+        radians.x     = -1.5f * (std::cos(t) + 0.5f) * std::sin(t / 2) / 64;
+        radians.z     = std::sin(t) / 64;
+    } else {
+        radians.y = std::sin(-progress * 3 * Pi) * 0.125f * (1 - progress);
+    }
+    return turned(std::move(pot), {0.5f, 0, 0.5f}, radians);
 }
 
 Shape decoratedPot(Horizontal front) { return {ModelKind::DecoratedPot, 0, chestRotation(front)}; }

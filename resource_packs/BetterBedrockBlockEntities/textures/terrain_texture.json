@@ -256,6 +256,12 @@
         "bbbe_copper_golem_oxidized": {
             "textures": "textures/entity/copper_golem/copper_golem_oxidized"
         },
+        "bbbe_piston_arm": {
+            "textures": "textures/entity/pistonarm/pistonArm"
+        },
+        "bbbe_piston_arm_sticky": {
+            "textures": "textures/entity/pistonarm/pistonArmSticky"
+        },
         "bbbe_pot_base": {
             "textures": "textures/blocks/decorated_pot_base"
         },

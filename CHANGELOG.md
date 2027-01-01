@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Beds, bells and all heads
 - Banners with their patterns; baked ones do not wave
 - Copper golem statues in all poses and oxidation stages
+- Pistons and sticky pistons at rest, pulled in or stretched out; moving ones are left to the game or to OptiPiston
+- Lids, bells, pots and heads that move are shaded like terrain, so they do not light up any more; `/bbbe shade vanilla`
+  goes back to the look of the game
 - Signs and hanging signs of all kinds of wood, and decorated pots with their designs
 - `/bbbe on`, `/bbbe off` and `/bbbe status`
 - `/bbbe status` shows the time spent on block entities per frame

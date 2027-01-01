@@ -104,7 +104,12 @@ void testQuads() {
         shapes.push_back({ModelKind::DoubleChest, 0, r});
         shapes.push_back({ModelKind::DoubleChest, 1, r});
     }
-    for (int f = 0; f < 6; ++f) shapes.push_back({ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))});
+    for (int f = 0; f < 6; ++f) {
+        auto const face = static_cast<Face>(f);
+        shapes.push_back({ModelKind::ShulkerBox, 0, shulkerRotation(face)});
+        shapes.push_back(piston(ModelKind::PistonHead, face));
+        shapes.push_back(piston(ModelKind::PistonArm, face));
+    }
     for (int f = 0; f < 4; ++f) {
         shapes.push_back({ModelKind::Bed, 0, bedRotation(static_cast<Horizontal>(f))});
         shapes.push_back({ModelKind::Bed, 1, bedRotation(static_cast<Horizontal>(f))});
@@ -288,6 +293,81 @@ void testSignsAndPots() {
     };
     CHECK(texture(3) == 4 && texture(2) == 1 && texture(4) == 2 && texture(5) == 3 && texture(1) == 0);
     CHECK(near(extentOf(pot).max.y, 20.0f / 16 - 0.1f / 16));
+}
+
+void testPistons() {
+    Vec3f const directions[]{
+        {0,  -1, 0 },
+        {0,  1,  0 },
+        {0,  0,  -1},
+        {0,  0,  1 },
+        {-1, 0,  0 },
+        {1,  0,  0 }
+    };
+    for (int f = 0; f < 6; ++f) {
+        auto const face = static_cast<Face>(f);
+        auto const head = piston(ModelKind::PistonHead, face);
+        CHECK(!isMoved(head, 0)); // the game lights its sides like those of the body
+        auto const box = extentOf(head), arm = extentOf(piston(ModelKind::PistonArm, face));
+        for (int axis = 0; axis < 3; ++axis) {
+            float const d = directions[f][axis];
+            // The head covers the outermost quarter of the block, and the arm reaches a quarter into the body.
+            CHECK(near(box.min[axis], d > 0 ? 0.75f : 0) && near(box.max[axis], d < 0 ? 0.25f : 1));
+            CHECK(near(arm.min[axis], d > 0 ? -0.25f : 0) && near(arm.max[axis], d < 0 ? 1.25f : 1));
+        }
+        CHECK(!(visibleFaces(head, 0) & 1u << (f ^ 1))); // the side that lies on the body
+        CHECK(visibleFaces(piston(ModelKind::PistonArm, face), 0) == 0x3F);
+    }
+}
+
+void testMotion() {
+    auto const moving = [](Shape shape, float motion) {
+        shape.moving = true;
+        shape.motion = motion;
+        return shape;
+    };
+    for (int f = 0; f < 4; ++f) {
+        auto const facing = static_cast<Horizontal>(f);
+        auto const front  = chestRotation(facing).apply({0, 0, 1});
+        auto const shut   = extentOf(moving(chest(facing), 0));
+        CHECK(near(shut.max.y, 14.0f / 16) && near(shut.min.y, 0));
+        // Wide open the lid stands upright at the back, 5 pixels thick.
+        auto const open = moving(chest(facing), 1);
+        CHECK(near(extentOf(open).max.y, 24.0f / 16)); // the latch; the lid ends a pixel lower
+        for (auto const& face : facesOf(*cuboidBounds(open, 1)))
+            for (auto const& p : mapQuad(open, 1, face, 1e-3f)->corners) {
+                float const towardsFront = (p.x - 0.5f) * front.x + (p.z - 0.5f) * front.z;
+                CHECK(p.y > 8.99f / 16 && p.y < 23.01f / 16);
+                CHECK(towardsFront < -1.99f / 16 && towardsFront > -12.01f / 16);
+            }
+        // Halves of a double chest fit together in every position.
+        for (int half = 0; half < 2; ++half) {
+            auto const box = extentOf(moving({ModelKind::DoubleChest, half, chestRotation(facing)}, 0.4f));
+            CHECK(box.max.y > 1);
+        }
+    }
+    for (int f = 0; f < 6; ++f) {
+        Shape const box{ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))};
+        auto const  shut = extentOf(moving(box, 0)), open = extentOf(moving(box, 1));
+        int const   axis = f < 2 ? 1 : f < 4 ? 2 : 0;
+        CHECK(near(shut.max[axis] - shut.min[axis], 1) && near(open.max[axis] - open.min[axis], 1.5f));
+    }
+    // Heads at the start of their motion look as they do at rest.
+    for (auto const kind : {ModelKind::DragonHead, ModelKind::PiglinHead}) {
+        auto const head = floorHead(kind, 30);
+        auto const a = extentOf(head), b = extentOf(moving(head, 0)), c = extentOf(moving(head, 2));
+        for (int axis = 0; axis < 3; ++axis) CHECK(std::abs(a.min[axis] - b.min[axis]) < 1e-3f);
+        CHECK(std::abs(a.min.y - c.min.y) + std::abs(a.max.x - c.max.x) + std::abs(a.min.x - c.min.x) > 1e-3f);
+    }
+    Shape const bell{ModelKind::Bell, 0, bellRotation()};
+    auto const  still = extentOf(bell), before = extentOf(ringing(bell, Horizontal::East, 0));
+    for (int axis = 0; axis < 3; ++axis) CHECK(near(still.min[axis], before.min[axis]));
+    auto const hit = extentOf(ringing(bell, Horizontal::East, 4));
+    CHECK(hit.max.x > still.max.x + 0.05f && near(hit.min.z, still.min.z));
+    CHECK(extentOf(ringing(bell, Horizontal::South, 4)).max.z > still.max.z + 0.05f);
+    auto const pot = decoratedPot(Horizontal::South);
+    CHECK(near(extentOf(wobbling(pot, true, 1)).max.y, extentOf(pot).max.y));
+    CHECK(extentOf(wobbling(pot, false, 0.15f)).max.x > extentOf(pot).max.x + 0.01f);
 }
 
 void testGolems() {
@@ -712,6 +792,36 @@ void testVariant() {
 }
 
 // Meshers racing with the main thread: whatever is left out of drawing at rest must be on screen.
+void testRunningPiston() {
+    World      world;
+    int        actor{};
+    auto const visit = [&](bool moving, std::uint64_t variant, std::int64_t now) {
+        return world.registry.visit({&actor, {}, &world.block, nullptr, moving, variant, false, 50}, now, [&] {
+            ++world.made;
+            return std::vector<PartPtr>{world.part({})};
+        });
+    };
+    visit(false, 0, 0);
+    world.rebuildAndShow({}, 1);
+    (void)world.registry.takeRebuilds(99);
+    CHECK(visit(false, 0, 2));
+    // It leaves the terrain with its first step, and the game does not wait long to draw it.
+    CHECK(visit(true, 0, 10) && world.registry.takeRebuilds(0).size() == 1);
+    CHECK(visit(true, 1, 59) && !visit(true, 1, 60));
+    world.rebuildAndShow({}, 70);
+    // Running on costs no more rebuilds.
+    for (int step = 0; step < 20; ++step) CHECK(!visit(true, static_cast<std::uint64_t>(step % 2), 100 + step * 100));
+    CHECK(world.made == 1 && world.registry.takeRebuilds(99).empty());
+    // It comes to rest with another look than before.
+    CHECK(!visit(false, 1, 9000) && world.made == 2);
+    CHECK(!world.registry.takeRebuilds(99).empty());
+    world.rebuildAndShow({}, 9001);
+    CHECK(visit(false, 1, 9002) && world.registry.rests({&actor, {}, nullptr, nullptr, false, 1}));
+    // While the mod is being switched off, everything waits for its chunk.
+    world.registry.settings.gentle = true;
+    CHECK(visit(true, 1, 9010) && visit(true, 1, 9500));
+}
+
 void testThreads() {
     World                                    world;
     std::atomic<bool>                        stop{false};
@@ -890,6 +1000,24 @@ void dump() {
             {ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))},
             {}
         );
+    for (int f = 0; f < 6; ++f) {
+        auto const name = std::to_string(f);
+        print(("pistonhead" + name).c_str(), piston(ModelKind::PistonHead, static_cast<Face>(f)), {});
+        print(("pistonarm" + name).c_str(), piston(ModelKind::PistonArm, static_cast<Face>(f)), {});
+    }
+    auto const moving = [](Shape shape, float motion) {
+        shape.moving = true;
+        shape.motion = motion;
+        return shape;
+    };
+    auto const south = chestRotation(Horizontal::South);
+    print("movechest", moving({ModelKind::SingleChest, 0, south}, 0.5f), {});
+    print("movedouble", moving({ModelKind::DoubleChest, 0, south}, 1), {});
+    print("movedouble", moving({ModelKind::DoubleChest, 1, south}, 1), secondHalfOffset(Horizontal::South));
+    print("moveshulker", moving({ModelKind::ShulkerBox, 0, shulkerRotation(Face::Up)}, 0.6f), {});
+    print("movebell", ringing({ModelKind::Bell, 0, bellRotation()}, Horizontal::East, 4), {});
+    print("movedragon", moving(floorHead(ModelKind::DragonHead, 22.5f), 3), {});
+    print("movepiglin", moving(floorHead(ModelKind::PiglinHead, 180), 2), {});
 }
 
 } // namespace
@@ -911,8 +1039,11 @@ int main(int argc, char** argv) {
     testSignsAndPots();
     testBanners();
     testGolems();
+    testPistons();
+    testMotion();
     testShulkerHasNoOverlap();
     testVariant();
+    testRunningPiston();
     testRetry();
     testLifecycle();
     testSingleBecomesDouble();

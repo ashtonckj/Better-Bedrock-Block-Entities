@@ -23,9 +23,11 @@ public:
     bool disable();
 
     void setEnabled(bool enabled);
+    void setTerrainShade(bool enabled);
 
 private:
     void applyConfig();
+    void saveConfig();
 
     ll::mod::NativeMod&                 mSelf;
     Config                              mConfig;

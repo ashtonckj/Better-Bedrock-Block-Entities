@@ -112,11 +112,12 @@ uint tinted(uint color, core::Tint const& tint) {
 } // namespace
 
 bool emitPart(
-    BlockTessellator& blocks,
-    Tessellator&      tessellator,
-    Block const&      block,
-    BlockPos const&   pos,
-    core::Part const& part
+    BlockTessellator&  blocks,
+    Tessellator&       tessellator,
+    Block const&       block,
+    BlockPos const&    pos,
+    core::Part const&  part,
+    core::Vec3f const* target
 ) {
     auto&      mesh      = tessellator.mMeshData.get();
     auto&      positions = mesh.mPositions.get();
@@ -165,9 +166,11 @@ bool emitPart(
                         positions[quad + i] = positions[quad];
                         continue;
                     }
-                    if (!moved) continue;
+                    if (!moved && !target) continue;
                     auto const& p       = mapped->quad.corners[i];
-                    positions[quad + i] = mapped->origin + glm::vec3{p.x, p.y, p.z};
+                    auto const  origin  = target ? glm::vec3{target->x, target->y, target->z} : mapped->origin;
+                    positions[quad + i] = origin + glm::vec3{p.x, p.y, p.z};
+                    if (!moved) continue;
                     if (normals.size() != last) continue;
                     auto&      normal = normals[quad + i];
                     auto const n      = core::movedDirection(part.shape, cuboid, {normal.x, normal.y, normal.z});

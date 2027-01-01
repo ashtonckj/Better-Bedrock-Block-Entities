@@ -61,6 +61,16 @@ bool BetterBlockEntities::disable() {
 void BetterBlockEntities::setEnabled(bool enabled) {
     mConfig.enabled = enabled;
     applyConfig();
+    saveConfig();
+}
+
+void BetterBlockEntities::setTerrainShade(bool enabled) {
+    mConfig.terrainShade = enabled;
+    applyConfig();
+    saveConfig();
+}
+
+void BetterBlockEntities::saveConfig() {
     try {
         ll::config::saveConfig(mConfig, getSelf().getConfigDir() / "config.json");
     } catch (std::exception const& error) {

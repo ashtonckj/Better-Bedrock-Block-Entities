@@ -69,7 +69,8 @@ bool BakeRegistry::update(Record& record, bool animating, std::int64_t now) {
         return false;
     }
     if (record.coveredSince < 0) record.coveredSince = now;
-    return now - record.coveredSince < settings.holdMs;
+    bool const isShort = record.holdMs != 0 && !settings.gentle;
+    return now - record.coveredSince < (isShort ? record.holdMs : settings.holdMs);
 }
 
 void BakeRegistry::built(Pos const& subChunk, void const* geometry, std::vector<PartPtr> parts) {

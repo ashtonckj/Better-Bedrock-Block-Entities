@@ -27,6 +27,7 @@
 #include "mc/world/level/block/actor/BedBlockActor.h"
 #include "mc/world/level/block/actor/BellBlockActor.h"
 #include "mc/world/level/block/actor/DecoratedPotBlockActor.h"
+#include "mc/world/level/block/actor/PistonBlockActor.h"
 #include "mc/world/level/block/actor/SerializedActorBlockActor.h"
 #include "mc/world/level/block/actor/ShulkerBoxBlockActor.h"
 #include "mc/world/level/block/actor/SignBlockActor.h"
@@ -184,7 +185,7 @@ PartPtr makePart(Block const& block, core::Pos const& pos, core::Shape const& sh
     part->block        = &block;
     part->shape        = shape;
     part->textures[0]  = atlas;
-    part->keepsTerrain = shape.kind == ModelKind::Bell;
+    part->keepsTerrain = shape.kind == ModelKind::Bell || shape.kind == ModelKind::PistonHead;
     return part;
 }
 
@@ -447,6 +448,70 @@ std::vector<PartPtr> potParts(DecoratedPotBlockActor& actor, Block const& block)
     return {part};
 }
 
+// ---- pistons ----
+
+// Long enough for the animations of the game and of OptiPiston to end, and for pistons in a running machine to stay out
+// of the terrain, where every move would cost a rebuild.
+constexpr int PistonRestTicks = 100;
+
+// A piston moves for a tenth of a second, so it cannot wait long for the terrain to let go of it.
+constexpr std::int64_t PistonHoldMs = 50;
+
+int                                        gTime{};
+std::unordered_map<BlockActor const*, int> gPistonMoves; // main thread: when they were last seen moving
+
+bool isPistonMoving(PistonBlockActor const& piston) {
+    PistonState const state    = piston.mState;
+    float const       expected = state == PistonState::Expanded ? 1.0f : 0.0f;
+    bool const        moving   = (state != PistonState::Expanded && state != PistonState::Retracted)
+                              || piston.mProgress != expected || piston.mLastProgress != expected;
+    if (moving) {
+        gPistonMoves.insert_or_assign(&piston, gTime);
+        return true;
+    }
+    if (gPistonMoves.empty()) return false;
+    auto const it = gPistonMoves.find(&piston);
+    if (it == gPistonMoves.end()) return false;
+    if (gTime >= it->second && gTime - it->second < PistonRestTicks) return true;
+    gPistonMoves.erase(it);
+    return false;
+}
+
+std::vector<PartPtr> pistonParts(BlockSource& region, PistonBlockActor& piston, Block const& block) {
+    auto const atlas = atlasRect(piston.mSticky ? "bbbe_piston_arm_sticky" : "bbbe_piston_arm");
+    if (!atlas) return {};
+    BlockPos const& step = piston.getFacingDir(region);
+    core::Face      facing{};
+    if (step.y != 0) facing = step.y > 0 ? core::Face::Up : core::Face::Down;
+    else if (step.z != 0) facing = step.z > 0 ? core::Face::South : core::Face::North;
+    else if (step.x != 0) facing = step.x > 0 ? core::Face::East : core::Face::West;
+    else return refuse("piston without a direction");
+
+    BlockPos const& pos = piston.mPosition.get();
+    if (piston.mState != PistonState::Expanded)
+        return {makePart(block, toCore(pos), core::piston(ModelKind::PistonHead, facing), *atlas)};
+    // The arm belongs to the block in front, which has the light for it. The body draws itself.
+    BlockPos const front{pos.x + step.x, pos.y + step.y, pos.z + step.z};
+    auto const&    arm = region.getBlock(front);
+    if (arm.getTypeName().find("piston_arm") == std::string::npos) return {};
+    return {makePart(arm, toCore(front), core::piston(ModelKind::PistonArm, facing), *atlas)};
+}
+
+// ---- motion ----
+
+// Bells do not tell when they were hit.
+std::unordered_map<BlockActor const*, int> gBellHits; // main thread
+
+float ringingTicks(BellBlockActor const& bell, float alpha) {
+    if (!bell.mRinging) {
+        gBellHits.erase(&bell);
+        return 0;
+    }
+    auto const [it, isNew] = gBellHits.try_emplace(&bell, gTime);
+    if (!isNew && (gTime < it->second || gTime - it->second > 60)) it->second = gTime;
+    return static_cast<float>(gTime - it->second) + alpha;
+}
+
 // ---- copper golem statues ----
 
 constexpr ModelKind
@@ -532,6 +597,7 @@ bool canBeSubject(BlockActor const& actor) {
     case BlockActorType::DecoratedPot:
     case BlockActorType::Banner:
     case BlockActorType::CopperGolemStatue:
+    case BlockActorType::PistonArm:
         return true;
     default:
         return false;
@@ -590,6 +656,14 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
         if (!gConfig.banners) return std::nullopt;
         subject.state.variant = flagVariant(static_cast<BannerBlockActor&>(actor));
         return subject;
+    case BlockActorType::PistonArm: {
+        if (!gConfig.pistons) return std::nullopt;
+        auto const& piston      = static_cast<PistonBlockActor&>(actor);
+        subject.state.animating = isPistonMoving(piston);
+        subject.state.holdMs    = PistonHoldMs;
+        subject.state.variant   = (piston.mSticky ? 2u : 0u) | (piston.mState == PistonState::Expanded ? 1u : 0u);
+        return subject;
+    }
     case BlockActorType::CopperGolemStatue:
         if (!gConfig.copperGolemStatues) return std::nullopt;
         subject.state.variant =
@@ -642,6 +716,8 @@ std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block con
         return signParts(static_cast<SignBlockActor&>(actor), block);
     case BlockActorType::Banner:
         return bannerParts(static_cast<BannerBlockActor&>(actor), block);
+    case BlockActorType::PistonArm:
+        return pistonParts(region, static_cast<PistonBlockActor&>(actor), block);
     case BlockActorType::CopperGolemStatue:
         return golemParts(actor, block);
     case BlockActorType::DecoratedPot:
@@ -650,6 +726,81 @@ std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block con
         return containerParts(region, static_cast<ChestBlockActor&>(actor), block);
     }
 }
+
+std::vector<PartPtr> makeMovingParts(BlockSource& region, BlockActor& actor, Block const& block, float alpha) {
+    switch (actor.mType) {
+    case BlockActorType::Chest:
+    case BlockActorType::EnderChest:
+    case BlockActorType::ShulkerBox:
+    case BlockActorType::Bell:
+    case BlockActorType::DecoratedPot:
+    case BlockActorType::Skull:
+        break;
+    default:
+        return {};
+    }
+    auto parts = makeParts(region, actor, block);
+    if (parts.empty()) return parts;
+    auto& shape = parts.front()->shape;
+    switch (actor.mType) {
+    case BlockActorType::Bell: {
+        auto const& bell  = static_cast<BellBlockActor&>(actor);
+        float const ticks = ringingTicks(bell, alpha);
+        if (ticks > 0)
+            shape = core::ringing(
+                shape,
+                static_cast<core::Horizontal>(static_cast<int>(bell.mMovementDirection) & 3),
+                ticks
+            );
+        break;
+    }
+    case BlockActorType::DecoratedPot: {
+        auto const&                 pot       = static_cast<DecoratedPotBlockActor&>(actor);
+        DecoratedPotAnimation const animation = pot.mAnimation;
+        if (animation == DecoratedPotAnimation::Idle) break;
+        bool const  success  = animation == DecoratedPotAnimation::WobbleSuccess;
+        float const progress = (static_cast<float>(pot.mAnimationTick) + alpha) / (success ? 7.0f : 10.0f);
+        if (progress > 0 && progress < 1) shape = core::wobbling(shape, success, progress);
+        break;
+    }
+    case BlockActorType::Skull: {
+        auto const& skull = static_cast<SkullBlockActor&>(actor);
+        if (!skull.mIsDoingAnimation) break;
+        shape.moving = true;
+        shape.motion = static_cast<float>(skull.mAnimationTickCount) + alpha;
+        break;
+    }
+    default: {
+        auto const& chest    = static_cast<ChestBlockActor&>(actor);
+        float const before   = chest.mOldOpenness;
+        float const openness = before + (chest.mOpenness - before) * alpha;
+        if (openness <= 0) break;
+        for (auto const& part : parts) {
+            part->shape.moving = true;
+            part->shape.motion = std::min(openness, 1.0f);
+        }
+    }
+    }
+    return parts;
+}
+
+void setSubjectTime(int ticks) {
+    gTime = ticks;
+    // Those that were broken or unloaded meanwhile.
+    if (gPistonMoves.size() + gBellHits.size() < 1024) return;
+    auto const isOld = [](auto const& entry) { return gTime - entry.second > 200; };
+    std::erase_if(gPistonMoves, isOld);
+    std::erase_if(gBellHits, isOld);
+}
+
+unsigned pistonActivity(BlockActor const& actor) {
+    if (actor.mType != BlockActorType::PistonArm) return 0;
+    auto const& piston = static_cast<PistonBlockActor const&>(actor);
+    auto const  state  = [](PistonState s) { return static_cast<unsigned>(s) & 3u; };
+    return 1 | state(piston.mState) << 1 | state(piston.mNewState) << 3;
+}
+
+void wakePiston(BlockActor const& actor) { gPistonMoves.insert_or_assign(&actor, gTime); }
 
 void forgetTextures() {
     gAtlas.clear();

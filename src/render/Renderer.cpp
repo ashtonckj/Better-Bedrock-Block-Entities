@@ -4,6 +4,7 @@
 #include "mod/BetterBlockEntities.h"
 #include "render/Emitter.h"
 #include "render/ModelWatch.h"
+#include "render/MovingParts.h"
 #include "render/Subject.h"
 
 #include "ll/api/io/Logger.h"
@@ -14,6 +15,7 @@
 #include "mc/client/model/models/SignModel.h"
 #include "mc/client/network/LegacyClientNetworkHandler.h"
 #include "mc/client/player/LocalPlayer.h"
+#include "mc/client/renderer/BaseActorRenderContext.h"
 #include "mc/client/renderer/Tessellator.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/block/BlockTessellator.h"
@@ -68,13 +70,13 @@ std::atomic<unsigned> gBrokenKinds{0}; // bit n: the mesh data for ModelKind n d
 // Main thread only, summed up over a second for /bbbe status.
 struct Stats {
     unsigned     frames{}, ticks{};
-    std::size_t  resting{}, removed{}, drawn{};
+    std::size_t  resting{}, removed{}, drawn{}, shaded{};
     std::int64_t queueNs{}, filterNs{}, drawNs{}, tickNs{};
 };
 Stats           gStats, gLastSecond;
 std::thread::id gMainThread;
 
-int                gTicks{};
+int                gTicks{}, gFrame{};
 bool               gReportedGiveUp{};
 std::optional<int> gDimension;
 
@@ -148,6 +150,29 @@ Draw drawOf(BlockSource& region, IVanillaRenderBlockActorComponent& component, B
     }
     if (onMainThread()) ++gStats.drawn;
     return Draw::Vanilla;
+}
+
+// Draws something that moves, or is not part of the terrain yet, without a change of its shade. Returns false if the
+// game has to draw it.
+bool drawShaded(
+    BaseActorRenderContext& context,
+    BlockSource&            region,
+    BlockActor&             actor,
+    Block const&            block,
+    Vec3 const&             position
+) {
+    constexpr int Limit = 64; // per frame; the game is faster if there are many
+    static int    frame = -1, count = 0;
+    if (!gConfig.enabled || !gConfig.terrainShade || !onMainThread() || !canBeSubject(actor)) return false;
+    auto const subject = subjectOf(actor);
+    if (!subject || subject->trailing) return false;
+    if (std::exchange(frame, gFrame) != gFrame) count = 0;
+    if (++count > Limit) return false;
+    auto const parts = makeMovingParts(region, actor, block, context.mFrameAlpha);
+    if (parts.empty() || isBroken(parts.front()->shape.kind)) return false;
+    if (!drawLikeTerrain(context, region, parts, position)) return false;
+    ++gStats.shaded;
+    return true;
 }
 
 template <class Origin>
@@ -442,8 +467,13 @@ LL_TYPE_INSTANCE_HOOK(
     std::optional<Measurement> measurement;
     if (auto* const model = modelToMeasure(component.getBlockActor(), block))
         measurement.emplace(*model, context, block, renderPos);
-    bool const ask = !tAsked && !alphaLayer && !forcedTexture && breakingAmount <= 0;
+    bool const plain = !alphaLayer && !forcedTexture && breakingAmount <= 0;
+    bool const ask   = !tAsked && plain;
     drawWhatIsLeft(ask ? drawOf(region, component, block) : Draw::Vanilla, [&] {
+        // With a material of its own this is a pass for shadows or the like.
+        if (plain && !forcedMaterial.mRenderMaterialInfoPtr
+            && drawShaded(context, region, component.getBlockActor(), block, renderPos))
+            return;
         origin(
             context,
             region,
@@ -605,6 +635,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     origin(screen, frame);
     ++gStats.frames;
+    ++gFrame;
     gRegistry.nextFrame();
     // Containers that open or close should not have to wait for the next tick.
     requestRebuilds(0);
@@ -667,8 +698,20 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     std::optional<core::Pos> pos;
     if (packet) pos = toCore(packet->mPos.get());
+    // The chunk of a piston may be skipping its ticks. It must not wait for its turn to move.
+    auto* const player   = pos && onMainThread() ? localPlayer() : nullptr;
+    auto const  pistonAt = [&]() -> BlockActor* {
+        auto* const actor =
+            player ? player->getDimensionBlockSource().getBlockEntity({pos->x, pos->y, pos->z}) : nullptr;
+        return actor && pistonActivity(*actor) != 0 ? actor : nullptr;
+    };
+    auto const* before   = pistonAt();
+    auto const  activity = before ? pistonActivity(*before) : 0;
     origin(source, std::move(packet));
-    if (pos && onMainThread()) touchColumn(*pos);
+    if (!pos || !onMainThread()) return;
+    if (auto const* const piston = before ? pistonAt() : nullptr; piston && pistonActivity(*piston) != activity)
+        wakePiston(*piston);
+    touchColumn(*pos);
 }
 
 // tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does
@@ -797,7 +840,13 @@ LL_TYPE_INSTANCE_HOOK(
         part->bakedAt.store(0);
         return origin(tessellator, block, pos, useCalcWithCache);
     }
-    if (part->keepsTerrain) origin(tessellator, block, pos, useCalcWithCache);
+    if (part->keepsTerrain && !origin(tessellator, block, pos, useCalcWithCache)
+        && part->shape.kind == core::ModelKind::PistonHead) {
+        // OptiPiston leaves out the body of a piston that it still draws on its way here.
+        part->bakedAt.store(0);
+        return false;
+    }
+    noteTerrainSettings(*this);
     if (!emitPart(*this, tessellator, block, pos, *part)) {
         gBrokenKinds.fetch_or(1u << static_cast<unsigned>(part->shape.kind));
         return true;
@@ -937,6 +986,7 @@ void tick() {
     }
 
     ++gStats.ticks;
+    setSubjectTime(gTicks);
     if (++gTicks % 20 == 0) gLastSecond = std::exchange(gStats, {});
     if (gTicks % 200 == 0) {
         gRegistry.sweep(nowMs());
@@ -971,7 +1021,7 @@ std::string statusText() {
     return std::format(
         "Better Bedrock Block Entities: {}\n"
         "Seen: {}, baked: {}, not supported: {}, gave up: {}, rebuilds waiting: {}\n"
-        "Per frame: {} at rest, {} left out, {} drawn the vanilla way\n"
+        "Per frame: {} at rest, {} left out, {} drawn the vanilla way, {} moving with terrain shade\n"
         "Milliseconds per frame: collecting {:.2f}, filtering {:.2f}, drawing {:.2f}, ticking {:.2f}",
         state,
         counts.tracked,
@@ -981,7 +1031,8 @@ std::string statusText() {
         counts.pendingRebuilds,
         gLastSecond.resting / frames,
         gLastSecond.removed / frames,
-        gLastSecond.drawn / frames,
+        (gLastSecond.drawn - std::min(gLastSecond.drawn, gLastSecond.shaded)) / frames,
+        gLastSecond.shaded / frames,
         perFrame(gLastSecond.queueNs),
         perFrame(gLastSecond.filterNs),
         perFrame(gLastSecond.drawNs),

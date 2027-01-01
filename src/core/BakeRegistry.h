@@ -61,6 +61,7 @@ struct ActorState {
     bool          animating{};
     std::uint64_t variant{}; // everything else its look depends on, such as a color
     bool          retry{};   // if it had no parts so far, something may have changed about that
+    std::int64_t  holdMs{};  // replaces Settings::holdMs for motions too short to wait that long, 0 for not
 };
 
 struct RebuildRequest {
@@ -110,6 +111,7 @@ public:
             it               = mRecords.insert_or_assign(state.actor, std::move(record)).first;
             for (auto const& part : it->second.parts) publish(part);
         }
+        it->second.holdMs = state.holdMs;
         return update(it->second, state.animating, now);
     }
 
@@ -233,10 +235,14 @@ private:
         std::int64_t         lastSeen{};
         std::int64_t         lastRequest{};
         std::int64_t         coveredSince{-1}; // since when an outdated mesh stands in for it, -1 for not
+        std::int64_t         holdMs{};
         int                  attempts{};
 
+        // What a moving actor looks like does not matter until it rests. A running piston would otherwise ask for a new
+        // mesh with every step.
         [[nodiscard]] bool matches(ActorState const& s) const {
-            return pos == s.pos && block == s.block && paired == s.paired && variant == s.variant;
+            return pos == s.pos && block == s.block && paired == s.paired
+                && (variant == s.variant || (s.animating && !parts.empty()));
         }
     };
 

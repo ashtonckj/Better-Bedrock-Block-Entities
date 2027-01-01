@@ -26,7 +26,11 @@ is shared with that mod.
 | Beds, all colors                                  | Yes                |
 | Banners with all patterns                         | Yes                |
 | Copper golem statues in all poses                 | Yes                |
+| Pistons and sticky pistons at rest                | Yes                |
 | Enchanting tables, lecterns, campfires, ...       | No, vanilla        |
+
+Other redstone components, such as repeaters, comparators, observers, hoppers and dispensers, are ordinary terrain in
+Bedrock already, so there is nothing to gain from baking them.
 
 ## Requirements
 
@@ -54,6 +58,8 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `/bbbe status` | Shows how many block entities are baked and what they cost per frame |
 | `/bbbe off`    | Back to vanilla rendering, for comparing                         |
 | `/bbbe on`     | Turns it on again                                                |
+| `/bbbe shade terrain` | Moving lids, bells, pots and heads are shaded like terrain |
+| `/bbbe shade vanilla` | The game draws them, which makes them brighter while they move |
 
 ## Configuration
 
@@ -72,6 +78,8 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `decoratedPots`      | `true`  | Decorated pots                                                                        |
 | `banners`            | `true`  | Banners                                                                               |
 | `copperGolemStatues` | `true`  | Copper golem statues                                                                  |
+| `pistons`            | `true`  | Pistons and sticky pistons at rest                                                    |
+| `terrainShade`       | `true`  | The same switch as `/bbbe shade terrain` and `/bbbe shade vanilla`                    |
 | `animations`         | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
 | `skipIdleTicks`      | `true`  | Skips most client-side updates of baked block entities, which only move lids and such |
 | `rebuildsPerTick`    | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
@@ -83,7 +91,8 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 - A lid starts to move, and a second chest joins the first, once the terrain around it is rebuilt. The more containers
   share a 16x16x16 area, the longer that takes.
 - Baked banners do not wave. Set `banners` to `false` if you would rather have them move.
-- While a lid, bell or head moves, the game draws it with its own lighting, so its shade changes for that time.
+- If more than 64 lids, bells and heads move at once, the game draws the rest with its own, brighter lighting.
+- A piston returns to the terrain five seconds after its last move. Running machines cost what they do in vanilla.
 - Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
 
 ## Build
@@ -123,6 +132,7 @@ xmake run core-tests
   which it removes containers at rest.
 - `src/render/ModelWatch` takes part in the game's own drawing: it notes where the game puts the first sign of every
   kind, so that all others can be built exactly there, and hides the board when only the text is left to draw.
+- `src/render/MovingParts` draws what moves with the light and the material of terrain.
 - `src/core/Banner` and `src/render/BannerArt` mix the patterns of a banner from the images of the active resource packs
   and cut the cloth into pieces of one color.
 - `src/render/Emitter` lets the game tessellate a box and replaces its texture coordinates.
