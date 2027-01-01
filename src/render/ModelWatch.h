@@ -6,11 +6,8 @@
 
 class BaseActorRenderContext;
 class Block;
-class Matrix;
 class Model;
-class ModelPart;
 class Vec3;
-struct BlockActorRenderData;
 
 namespace bbbe::render {
 
@@ -42,27 +39,19 @@ enum class Measured { NotYet, Yes, Impossible };
 [[nodiscard]] Measured               placementState(Block const& block);
 [[nodiscard]] core::Placement const* placementOf(Block const& block);
 
-// To be told about every model part the game places. Almost always there is nothing to do.
-void notePart(ModelPart const& part, Matrix const& matrix, float scale);
-
 // Blocks may be different ones in the next world.
 void forgetPlacements();
 
 // While this exists, the first draw of `model` is measured for the block being rendered, if that is still needed.
 class Measurement {
 public:
-    // `part` is one whose boxes are given in the same coordinates as those of the whole model. Its matrix is preferred.
-    Measurement(Model& model, ModelPart const* part, BaseActorRenderContext& context, BlockActorRenderData& data);
-    // For a model that is drawn part by part.
-    Measurement(ModelPart const* part, BaseActorRenderContext& context, Block const& block, Vec3 const& position);
+    Measurement(Model& model, BaseActorRenderContext& context, Block const& block, Vec3 const& position);
     ~Measurement();
 
     Measurement(Measurement const&)            = delete;
     Measurement& operator=(Measurement const&) = delete;
 
 private:
-    bool start(ModelPart const* part, BaseActorRenderContext& context, Block const& block, Vec3 const& position);
-
     void***      mModel{};
     void**       mTable{};
     Block const* mBlock{};

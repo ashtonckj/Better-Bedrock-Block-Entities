@@ -10,7 +10,6 @@
 #include "ll/api/memory/Hook.h"
 #include "ll/api/service/TargetedBedrock.h"
 #include "mc/client/game/ClientInstance.h"
-#include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/HangingSignModel.h"
 #include "mc/client/model/models/SignModel.h"
 #include "mc/client/network/LegacyClientNetworkHandler.h"
@@ -22,7 +21,6 @@
 #include "mc/client/renderer/blockactor/BlockActorRenderDispatcher.h"
 #include "mc/client/renderer/blockactor/HangingSignRenderer.h"
 #include "mc/client/renderer/blockactor/SignRenderer.h"
-#include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
 #include "mc/client/renderer/chunks/RenderChunkBuilder.h"
 #include "mc/client/renderer/chunks/RenderChunkCoordinator.h"
 #include "mc/client/renderer/chunks/RenderChunkGeometry.h"
@@ -442,8 +440,8 @@ LL_TYPE_INSTANCE_HOOK(
     std::optional<dragon::RenderMetadata> metadata
 ) {
     std::optional<Measurement> measurement;
-    if (auto const* part = partToMeasure(component.getBlockActor()))
-        measurement.emplace(part, context, block, renderPos);
+    if (auto* const model = modelToMeasure(component.getBlockActor(), block))
+        measurement.emplace(*model, context, block, renderPos);
     bool const ask = !tAsked && !alphaLayer && !forcedTexture && breakingAmount <= 0;
     drawWhatIsLeft(ask ? drawOf(region, component, block) : Draw::Vanilla, [&] {
         origin(
@@ -473,7 +471,7 @@ LL_TYPE_INSTANCE_HOOK(
     BaseActorRenderContext& context,
     BlockActorRenderData&   data
 ) {
-    Measurement const measurement(mSignModel.get(), &mSignModel->mCube.get(), context, data);
+    Measurement const measurement(mSignModel.get(), context, data.block, data.renderPosition);
     origin(context, data);
 }
 
@@ -486,36 +484,8 @@ LL_TYPE_INSTANCE_HOOK(
     BaseActorRenderContext& context,
     BlockActorRenderData&   data
 ) {
-    Measurement const measurement(mHangingSignModel.get(), &mHangingSignModel->mBoard.get(), context, data);
+    Measurement const measurement(mHangingSignModel.get(), context, data.block, data.renderPosition);
     origin(context, data);
-}
-
-LL_TYPE_INSTANCE_HOOK(
-    HeadRenderHook,
-    ll::memory::HookPriority::Normal,
-    SkullBlockRenderer,
-    &SkullBlockRenderer::$render,
-    void,
-    BaseActorRenderContext& context,
-    BlockActorRenderData&   data
-) {
-    std::optional<Measurement> measurement;
-    if (auto* const model = modelToMeasure(data.entity.getBlockActor(), data.block))
-        measurement.emplace(*model, nullptr, context, data);
-    origin(context, data);
-}
-
-LL_TYPE_INSTANCE_HOOK(
-    PlacePartHook,
-    ll::memory::HookPriority::Normal,
-    ModelPart,
-    &ModelPart::translateTo,
-    void,
-    Matrix& matrix,
-    float   scale
-) {
-    origin(matrix, scale);
-    notePart(*this, matrix, scale);
 }
 
 // ---- main thread: collecting block entities ----
@@ -900,8 +870,6 @@ using AllHooks = HookSet<
     DrawPlayerHook,
     SignRenderHook,
     HangingSignRenderHook,
-    HeadRenderHook,
-    PlacePartHook,
     RenderBlockActorHook,
     RenderBlockActorAtHook,
     QueueCameraHook,

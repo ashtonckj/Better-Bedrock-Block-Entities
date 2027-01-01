@@ -5,13 +5,11 @@
 
 #include "ll/api/io/Logger.h"
 #include "mc/client/gui/screens/ScreenContext.h"
-#include "mc/client/model/geom/ModelPart.h"
 #include "mc/client/model/models/BellModel.h"
 #include "mc/client/model/models/HangingSignModel.h"
 #include "mc/client/model/models/SignModel.h"
 #include "mc/client/renderer/BaseActorRenderContext.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
-#include "mc/client/renderer/blockactor/BlockActorRenderData.h"
 #include "mc/client/renderer/blockactor/HangingSignRenderer.h"
 #include "mc/client/renderer/blockactor/SignRenderer.h"
 #include "mc/deps/renderer/Camera.h"
@@ -26,7 +24,6 @@
 #include <cstddef>
 #include <cstring>
 #include <unordered_map>
-#include <utility>
 
 namespace bbbe::render {
 
@@ -114,9 +111,6 @@ bool                     gMeasuring{}; // one renderer may use another one, but 
 RenderFunction           gOriginalRender{};
 PoseRenderFunction       gOriginalPoseRender{};
 std::optional<glm::mat4> gSeen;
-ModelPart const*         gWatchedPart{};
-std::optional<glm::mat4> gPartSeen;
-float                    gPartScale{};
 
 glm::mat4 worldMatrix(ScreenContext& context) { return context.camera.worldMatrixStack->top()._m.get(); }
 
@@ -189,19 +183,10 @@ void forgetPlacements() {
     gMisses.clear();
 }
 
-void notePart(ModelPart const& part, Matrix const& matrix, float scale) {
-    if (gWatchedPart != &part || gPartSeen) return;
-    gPartSeen  = matrix._m.get();
-    gPartScale = scale;
-}
-
-bool Measurement::start(
-    ModelPart const*        part,
-    BaseActorRenderContext& context,
-    Block const&            block,
-    Vec3 const&             position
-) {
-    if (gMeasuring || !areTablesKnown() || placementState(block) != Measured::NotYet) return false;
+Measurement::Measurement(Model& model, BaseActorRenderContext& context, Block const& block, Vec3 const& position) {
+    auto*** const pointer = tablePointer(model);
+    if ((*pointer)[RenderSlot] == reinterpret_cast<void*>(&skipRender)) return; // only its text is being drawn
+    if (gMeasuring || !areTablesKnown() || placementState(block) != Measured::NotYet) return;
     mBlock             = &block;
     auto const inverse = glm::inverse(worldMatrix(context.mScreenContext));
     std::memcpy(mInverseBase, glm::value_ptr(inverse), sizeof(mInverseBase));
@@ -210,20 +195,6 @@ bool Measurement::start(
     mPosition[2] = position.z;
     gMeasuring   = true;
     gSeen.reset();
-    gPartSeen.reset();
-    gWatchedPart = part;
-    return true;
-}
-
-Measurement::Measurement(
-    Model&                  model,
-    ModelPart const*        part,
-    BaseActorRenderContext& context,
-    BlockActorRenderData&   data
-) {
-    auto*** const pointer = tablePointer(model);
-    if ((*pointer)[RenderSlot] == reinterpret_cast<void*>(&skipRender)) return; // only its text is being drawn
-    if (!start(part, context, data.block, data.renderPosition)) return;
 
     static Table table;
     mModel              = pointer;
@@ -235,29 +206,18 @@ Measurement::Measurement(
     *mModel                           = table.functions();
 }
 
-Measurement::Measurement(
-    ModelPart const*        part,
-    BaseActorRenderContext& context,
-    Block const&            block,
-    Vec3 const&             position
-) {
-    start(part, context, block, position);
-}
-
 Measurement::~Measurement() {
     if (!mBlock) return;
-    if (mModel) *mModel = mTable;
-    gMeasuring              = false;
-    ModelPart const* part   = std::exchange(gWatchedPart, nullptr);
-    bool const       byPart = gPartSeen.has_value();
-    if (!gSeen && !byPart) {
+    *mModel    = mTable;
+    gMeasuring = false;
+    if (!gSeen) {
         if (++gMisses[mBlock] == MaxMisses)
             logger().warn("Unable to measure how the game places {}, using built-in values", mBlock->getTypeName());
         return;
     }
     glm::mat4 base;
     std::memcpy(glm::value_ptr(base), mInverseBase, sizeof(mInverseBase));
-    glm::mat4 const local = base * (byPart ? *gPartSeen : *gSeen);
+    glm::mat4 const local = base * *gSeen;
 
     // Columns are the axes of the model and its origin. The game's models are in pixels or in blocks.
     float const     length = glm::length(glm::vec3{local[0]});
@@ -267,20 +227,14 @@ Measurement::~Measurement() {
     for (int row = 0; row < 3; ++row) {
         for (int column = 0; column < 3; ++column) placement.m[row][column] = local[column][row] * unit;
         placement.m[row][3] = local[3][row] - mPosition[row];
-        if (byPart) { // from the pivot of the part back to that of the model
-            auto const& m        = placement.m[row];
-            auto const& pivot    = part->mPos.get();
-            placement.m[row][3] -= m[0] * pivot.x + m[1] * pivot.y + m[2] * pivot.z;
-        }
-        sane = sane && std::abs(placement.m[row][3]) < 3;
+        sane                = sane && std::abs(placement.m[row][3]) < 3;
     }
     if (gPlacements.size() < 24) {
         auto const& m = placement.m;
         logger().info(
-            "Placement of {} ({}){}: scale {:.4f}, origin {:.4f} {:.4f} {:.4f}, front {:.3f} {:.3f} {:.3f}{}",
+            "Placement of {} ({}): scale {:.4f}, origin {:.4f} {:.4f} {:.4f}, front {:.3f} {:.3f} {:.3f}{}",
             mBlock->getTypeName(),
             mBlock->getData(),
-            byPart ? fmt::format(" by part, unit {:.4f}", gPartScale) : "",
             length * unit * 16,
             m[0][3],
             m[1][3],

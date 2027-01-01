@@ -8,13 +8,11 @@
 #include "ll/api/io/Logger.h"
 #include "mc/client/model/geom/Cube.h"
 #include "mc/client/model/geom/ModelPart.h"
-#include "mc/client/model/models/BannerModel.h"
 #include "mc/client/model/models/BedModel.h"
 #include "mc/client/model/models/BellModel.h"
 #include "mc/client/model/models/SkeletonHeadModel.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
-#include "mc/client/renderer/blockactor/BannerRenderer.h"
 #include "mc/client/renderer/blockactor/BedRenderer.h"
 #include "mc/client/renderer/blockactor/BellBlockActorRenderer.h"
 #include "mc/client/renderer/blockactor/SkullBlockRenderer.h"
@@ -101,6 +99,12 @@ struct Texture {
     std::string name;
 };
 
+std::string oxidationOf(std::string_view block) {
+    for (std::string_view const stage : {"exposed", "weathered", "oxidized"})
+        if (block.find(stage) != std::string_view::npos) return std::string{stage};
+    return "default";
+}
+
 std::optional<Texture> containerTexture(std::string_view block, bool large) {
     using enum ModelKind;
     constexpr std::string_view Prefix = "minecraft:";
@@ -121,10 +125,7 @@ std::optional<Texture> containerTexture(std::string_view block, bool large) {
     if (block == "chest" || block == "trapped_chest") {
         name = "bbbe_" + std::string{block};
     } else if (block.ends_with("copper_chest")) {
-        std::string_view stage = "default";
-        for (std::string_view const s : {"exposed", "weathered", "oxidized"})
-            if (block.find(s) != std::string_view::npos) stage = s;
-        name = "bbbe_copper_chest_" + std::string{stage};
+        name = "bbbe_copper_chest_" + oxidationOf(block);
     } else {
         return std::nullopt;
     }
@@ -401,8 +402,6 @@ std::vector<PartPtr> signParts(SignBlockActor& actor, Block const& block) {
 // ---- banners ----
 
 std::vector<PartPtr> bannerParts(BannerBlockActor& actor, Block const& block) {
-    // The game draws the first one of every kind; see isReadyToBake().
-    if (placementState(block) == Measured::NotYet) return {};
     auto const cloth   = atlasRect("bbbe_banner");
     auto const illager = atlasRect("bbbe_banner_illager");
     auto const flag    = paintFlag(actor);
@@ -411,9 +410,8 @@ std::vector<PartPtr> bannerParts(BannerBlockActor& actor, Block const& block) {
     int const   turn     = block.getState<int>(VanillaStates::StandingRotation()).value_or(0);
     float const degrees  = standing ? static_cast<float>(turn) * 22.5f
                                     : core::degreesOf(wallFacing(block).value_or(core::Horizontal::South));
-    auto        shape    = core::banner(standing ? ModelKind::StandingBanner : ModelKind::WallBanner, degrees, flag);
-    if (auto const* placement = placementOf(block)) shape.placement = *placement;
-    auto part                      = makePart(block, toCore(actor.mPosition.get()), shape, *cloth);
+    auto const  shape    = core::banner(standing ? ModelKind::StandingBanner : ModelKind::WallBanner, degrees, flag);
+    auto        part     = makePart(block, toCore(actor.mPosition.get()), shape, *cloth);
     part->textures[IllagerTexture] = *illager;
     return {part};
 }
@@ -461,7 +459,6 @@ bool isReadyToBake(BlockActor const& actor, Block const& block) {
     case BlockActorType::Sign:
     case BlockActorType::HangingSign:
     case BlockActorType::Skull:
-    case BlockActorType::Banner:
         return placementState(block) != Measured::NotYet;
     default:
         return false;
@@ -469,15 +466,12 @@ bool isReadyToBake(BlockActor const& actor, Block const& block) {
 }
 
 Model* modelToMeasure(BlockActor const& actor, Block const& block) {
-    if (actor.mType != BlockActorType::Skull) return nullptr;
-    return mobHeadModel(static_cast<SkullBlockActor const&>(actor), block);
-}
-
-ModelPart const* partToMeasure(BlockActor const& actor) {
-    if (actor.mType != BlockActorType::Banner) return nullptr;
-    auto* renderer = rendererFor<BannerRenderer>(BlockActorRendererId::Banner);
-    // The bar is the one part that every banner has and that does not wave.
-    return renderer && renderer->mBannerModel ? &renderer->mBannerModel->mBar.get() : nullptr;
+    switch (actor.mType) {
+    case BlockActorType::Skull:
+        return mobHeadModel(static_cast<SkullBlockActor const&>(actor), block);
+    default:
+        return nullptr;
+    }
 }
 
 void configureSubjects(Config const& config) { gConfig = config; }
