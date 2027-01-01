@@ -273,18 +273,19 @@ constexpr std::array<char const*, 6> NarrowChain{
 };
 
 constexpr Model hangingSign(ModelKind kind) {
+    // The matrix of the game is for boxes that are one pixel lower than those of Java Edition.
     ModelBuilder b{
-        {{}, 0, {64, 32}, -1, 1, {0, 2, 0}}
+        {{}, 0, {64, 32}, -1, 1, {0, 3, 0}}
     };
-    b.add(whole({-7, 0, -1}, {14, 10, 2}, 0, 12));
-    if (kind == ModelKind::WallHangingSign) b.add(whole({-8, -6, -2}, {16, 2, 4}, 0, 0));
+    b.add(whole({-7, 1, -1}, {14, 10, 2}, 0, 12));
+    if (kind == ModelKind::WallHangingSign) b.add(whole({-8, -5, -2}, {16, 2, 4}, 0, 0));
     if (kind == ModelKind::AttachedHangingSign) {
-        b.addLinks<12>(NarrowChain, 14, {-6, -6, 0}, 0, {});
+        b.addLinks<12>(NarrowChain, 14, {-6, -5, 0}, 0, {});
     } else {
         constexpr float Turn = 0.78539816f;
         for (float const x : {-5.0f, 5.0f}) {
-            b.addLinks<3>(LinkA, 0, {x - 1.5f, -6, 0}, -Turn, {x, 0, 0});
-            b.addLinks<3>(LinkB, 6, {x - 1.5f, -6, 0}, Turn, {x, 0, 0});
+            b.addLinks<3>(LinkA, 0, {x - 1.5f, -5, 0}, Turn, {x, 0, 0});
+            b.addLinks<3>(LinkB, 6, {x - 1.5f, -5, 0}, -Turn, {x, 0, 0});
         }
     }
     return b.model;
