@@ -3,6 +3,7 @@
 #include "core/BakeRegistry.h"
 #include "mod/BetterBlockEntities.h"
 #include "render/Emitter.h"
+#include "render/SignBoard.h"
 #include "render/Subject.h"
 
 #include "ll/api/io/Logger.h"
@@ -94,8 +95,7 @@ public:
         ++mDepth;
     }
     ~Timer() {
-        if (--mDepth == 0)
-            mTotal += std::chrono::nanoseconds(std::chrono::steady_clock::now() - mStart).count();
+        if (--mDepth == 0) mTotal += std::chrono::nanoseconds(std::chrono::steady_clock::now() - mStart).count();
     }
     Timer(Timer const&)            = delete;
     Timer& operator=(Timer const&) = delete;
@@ -106,7 +106,11 @@ private:
     std::chrono::steady_clock::time_point mStart;
 };
 
-bool active() { return gConfig.enabled; }
+// Switched off, but the terrain still contains block entities. They leave it a few chunks at a time: thousands that
+// return to vanilla in one frame, together with the rebuild of every chunk, are more than some graphics drivers take.
+bool gReleasing = false; // main thread
+
+bool active() { return gConfig.enabled || gReleasing; }
 
 bool isBroken(core::ModelKind kind) {
     return (gBrokenKinds.load(std::memory_order_relaxed) >> static_cast<unsigned>(kind)) & 1u;
@@ -124,14 +128,28 @@ bool visit(BlockSource& region, Subject const& subject, Block const& block) {
     return gRegistry.visit(state, nowMs(), [&] { return workingParts(region, *subject.actor, block); });
 }
 
-// True if the terrain mesh shows the block entity, so its own draw must be skipped.
-bool inMesh(BlockSource& region, IVanillaRenderBlockActorComponent& component, Block const& block) {
-    if (!active()) return false;
-    auto const subject = subjectOf(component.getBlockActor());
-    if (!subject || subject->trailing) return false;
-    if (visit(region, *subject, block)) return true;
+enum class Draw { Vanilla, Nothing, SignText, HangingSignText };
+
+// What is left to draw of a block entity, considering what the terrain mesh shows.
+Draw drawOf(BlockSource& region, IVanillaRenderBlockActorComponent& component, Block const& block) {
+    if (!active()) return Draw::Vanilla;
+    auto&      actor   = component.getBlockActor();
+    auto const subject = subjectOf(actor);
+    if (!subject || subject->trailing) return Draw::Vanilla;
+    if (visit(region, *subject, block)) {
+        if (!subject->textOnTop) return Draw::Nothing;
+        return actor.mType == BlockActorType::HangingSign ? Draw::HangingSignText : Draw::SignText;
+    }
     if (onMainThread()) ++gStats.drawn;
-    return false;
+    return Draw::Vanilla;
+}
+
+template <class Origin>
+void drawWhatIsLeft(Draw draw, Origin&& origin) {
+    if (draw == Draw::Nothing) return;
+    std::optional<HiddenBoard> hidden;
+    if (draw != Draw::Vanilla) hidden.emplace(draw == Draw::HangingSignText);
+    origin();
 }
 
 using RenderComponents = std::vector<gsl::not_null<IVanillaRenderBlockActorComponent*>>;
@@ -144,7 +162,7 @@ void filterQueues(LevelRendererCamera& camera) {
     Timer const timer(gStats.filterNs, depth);
     auto const  describe = [](auto const& component) -> std::optional<core::ActorState> {
         auto const subject = subjectOf(component->getBlockActor());
-        if (!subject) return std::nullopt;
+        if (!subject || subject->textOnTop) return std::nullopt;
         return subject->state;
     };
     auto const now = nowMs();
@@ -158,8 +176,8 @@ void filterQueues(LevelRendererCamera& camera) {
 // ---- resting chunks ----
 //
 // To fill those queues the game walks the block entity list of every chunk in view. The lists are kept sorted here with
-// everything at rest at the end, and that end is cut off while the game looks at them. Sorting is only needed again when
-// something changed: a mesh on screen, the list itself, or a lid that started to move.
+// everything at rest at the end, and that end is cut off while the game looks at them. Sorting is only needed again
+// when something changed: a mesh on screen, the list itself, or a lid that started to move.
 
 struct Column {
     LevelChunk const* chunk{};
@@ -208,7 +226,12 @@ public:
             if (column.chunk != chunk || column.data != list.data() || column.size != list.size()) {
                 column.dirty = true;
                 // The other half of a double chest that was broken may be next door.
-                for (auto const& [dx, dz] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+                for (auto const& [dx, dz] : {
+                         std::pair{1,  0 },
+                         {-1, 0 },
+                         {0,  1 },
+                         {0,  -1}
+                })
                     touchColumn({(pos.x + dx) * 16, 0, (pos.z + dz) * 16});
             }
             ++it;
@@ -245,11 +268,14 @@ private:
     static_assert(sizeof(RenderComponents) == sizeof(Bounds) && sizeof(Entry) == sizeof(void*));
 
     static std::size_t sortByRest(RenderComponents& list) {
-        return gRegistry.partitionResting(list, [](Entry const& component) {
-            return restOf(component->getBlockActor());
+        return gRegistry.partitionResting(list, [](Entry const& component) -> std::optional<core::ActorState> {
+            auto const subject = subjectOf(component->getBlockActor());
+            if (!subject || !subject->signalsChange || subject->textOnTop) return std::nullopt;
+            return subject->state;
         });
     }
 
+    // For ticks it does not matter if there is still something to draw.
     static std::optional<core::ActorState> restOf(BlockActor& actor) {
         auto const subject = subjectOf(actor);
         if (!subject || !subject->signalsChange) return std::nullopt;
@@ -274,13 +300,13 @@ private:
 
 // ---- new block entities ----
 
-std::mutex             gNewMutex;
-std::vector<core::Pos> gNew;                             // from any thread
+std::mutex                                      gNewMutex;
+std::vector<core::Pos>                          gNew;      // from any thread
 std::vector<std::pair<core::Pos, std::int64_t>> gNewLater; // main thread: not in the world yet at first sight
 
 // Prepares block entities the game has just created, so that its own first mesh of the place contains them.
 void announceNew(BlockSource& region) {
-    if (!active()) return;
+    if (!gConfig.enabled) return;
     auto const announce = [&](core::Pos const& at) {
         BlockPos const pos{at.x, at.y, at.z};
         auto* const    actor = region.getBlockEntity(pos);
@@ -359,19 +385,21 @@ LL_TYPE_INSTANCE_HOOK(
     std::optional<dragon::RenderMetadata> metadata
 ) {
     // Breaking cracks are drawn over the block with a texture of their own.
-    if (!alphaLayer && !forcedTexture && breakingAmount <= 0 && inMesh(region, component, block)) return;
+    bool const ask   = !alphaLayer && !forcedTexture && breakingAmount <= 0;
     bool const outer = std::exchange(tAsked, true);
-    origin(
-        context,
-        region,
-        component,
-        block,
-        alphaLayer,
-        forcedMaterial,
-        forcedTexture,
-        breakingAmount,
-        std::move(metadata)
-    );
+    drawWhatIsLeft(ask ? drawOf(region, component, block) : Draw::Vanilla, [&] {
+        origin(
+            context,
+            region,
+            component,
+            block,
+            alphaLayer,
+            forcedMaterial,
+            forcedTexture,
+            breakingAmount,
+            std::move(metadata)
+        );
+    });
     tAsked = outer;
 }
 
@@ -405,20 +433,22 @@ LL_TYPE_INSTANCE_HOOK(
     int                                   breakingAmount,
     std::optional<dragon::RenderMetadata> metadata
 ) {
-    if (!tAsked && !alphaLayer && !forcedTexture && breakingAmount <= 0 && inMesh(region, component, block)) return;
-    origin(
-        context,
-        region,
-        component,
-        block,
-        renderPos,
-        worldPos,
-        alphaLayer,
-        forcedMaterial,
-        forcedTexture,
-        breakingAmount,
-        std::move(metadata)
-    );
+    bool const ask = !tAsked && !alphaLayer && !forcedTexture && breakingAmount <= 0;
+    drawWhatIsLeft(ask ? drawOf(region, component, block) : Draw::Vanilla, [&] {
+        origin(
+            context,
+            region,
+            component,
+            block,
+            renderPos,
+            worldPos,
+            alphaLayer,
+            forcedMaterial,
+            forcedTexture,
+            breakingAmount,
+            std::move(metadata)
+        );
+    });
 }
 
 // ---- main thread: collecting block entities ----
@@ -543,8 +573,8 @@ LL_TYPE_INSTANCE_HOOK(
     requestRebuilds(0);
 }
 
-// On the client a tick moves lids and the like, for which something at rest has no use. A chunk in which everything is at
-// rest is skipped, except for one tick in 16 in case there is more to it. That turn also looks for changes that went
+// On the client a tick moves lids and the like, for which something at rest has no use. A chunk in which everything is
+// at rest is skipped, except for one tick in 16 in case there is more to it. That turn also looks for changes that went
 // unnoticed, so those do not last.
 LL_TYPE_INSTANCE_HOOK(
     TickBlockActorsHook,
@@ -569,7 +599,8 @@ LL_TYPE_INSTANCE_HOOK(
 }
 
 // The server tells clients with these packets that a lid moves, a bell rings or a head is powered. It is the earliest
-// moment to wake up the chunk; without it that would wait for the next turn, which is also what happens if it is missed.
+// moment to wake up the chunk; without it that would wait for the next turn, which is also what happens if it is
+// missed.
 LL_TYPE_INSTANCE_HOOK(
     BlockEventHook,
     ll::memory::HookPriority::Normal,
@@ -603,8 +634,8 @@ LL_TYPE_INSTANCE_HOOK(
     if (pos && onMainThread()) touchColumn(*pos);
 }
 
-// tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does is
-// settled by asking the world which chest is at the place either reading gives.
+// tick() was declared by a base class that is not the first one, and then `this` points at that base. Whether it does
+// is settled by asking the world which chest is at the place either reading gives.
 ChestBlockActor* tickedChest(void* self, BlockSource& region) {
     enum class Meaning { Unknown, Base, Whole };
     static Meaning meaning = Meaning::Unknown; // main thread
@@ -807,6 +838,8 @@ using AllHooks = HookSet<
 
 } // namespace
 
+static void finishRelease();
+
 bool install() { return AllHooks::install(); }
 
 void uninstall() {
@@ -817,10 +850,24 @@ void uninstall() {
 }
 
 void configure(Config const& config) {
-    gConfig = config;
+    bool const wasEnabled = gConfig.enabled;
+    gConfig               = config;
     configureSubjects(config);
-    gRegistry.releaseAll();
     for (auto& [pos, column] : gColumns) column.dirty = true;
+    if (!config.enabled && (wasEnabled || gReleasing) && gRegistry.isAnythingShown()) {
+        gReleasing                = true;
+        gRegistry.settings.gentle = true;
+        gRegistry.settings.holdMs = 120000; // each one waits for its chunk
+        gRegistry.releaseGradually();
+        return;
+    }
+    finishRelease();
+}
+
+static void finishRelease() {
+    gReleasing         = false;
+    gRegistry.settings = {};
+    gRegistry.releaseAll();
 }
 
 void tick() {
@@ -843,7 +890,12 @@ void tick() {
         gColumns.clear();
     }
 
-    requestRebuilds(static_cast<std::size_t>(gConfig.rebuildsPerTick));
+    if (gReleasing) {
+        requestRebuilds(1 + gRegistry.counts().pendingRebuilds / 200);
+        if (!gRegistry.isAnythingShown()) finishRelease();
+    } else {
+        requestRebuilds(static_cast<std::size_t>(gConfig.rebuildsPerTick));
+    }
 
     ++gStats.ticks;
     if (++gTicks % 20 == 0) gLastSecond = std::exchange(gStats, {});
@@ -868,9 +920,10 @@ void reset() {
 }
 
 std::string statusText() {
-    auto const        counts = gRegistry.counts();
+    auto const       counts = gRegistry.counts();
     std::string_view state  = "on";
-    if (!gConfig.enabled) state = "off";
+    if (gReleasing) state = "going off, still leaving the terrain";
+    else if (!gConfig.enabled) state = "off";
     else if (gBrokenKinds.load() != 0) state = "on, but some block types failed (see log)";
     else if (isPackMissing()) state = "stopped, resource pack not loaded (see log)";
     auto const frames   = std::max(gLastSecond.frames, 1u);

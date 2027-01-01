@@ -22,7 +22,9 @@ is shared with that mod.
 | Beds, all colors                                  | Yes                |
 | Bells                                             | Yes                |
 | Heads and skulls of all kinds                     | Yes                |
-| Signs, banners, decorated pots, ...               | Not yet, vanilla   |
+| Signs and hanging signs, with text                | Yes                |
+| Decorated pots with their designs                 | Yes                |
+| Banners, copper golem statues, ...                | Not yet, vanilla   |
 
 ## Requirements
 
@@ -64,6 +66,8 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
 | `beds`            | `true`  | Beds                                                                                  |
 | `bells`           | `true`  | Bells                                                                                 |
 | `heads`           | `true`  | Heads and skulls of all kinds                                                         |
+| `signs`           | `true`  | Signs and hanging signs; text is still drawn by the game                              |
+| `decoratedPots`   | `true`  | Decorated pots                                                                        |
 | `animations`      | `true`  | `false` keeps lids shut and saves the mesh rebuilds when containers open and close    |
 | `skipIdleTicks`   | `true`  | Skips most client-side updates of baked block entities, which only move lids and such |
 | `rebuildsPerTick` | `16`    | Limit on sub-chunks rebuilt per game tick, except for containers that open or close   |
@@ -74,6 +78,7 @@ The mod hooks internal game functions, so it needs a new build for every Minecra
   meshed, which can take a few seconds.
 - A lid starts to move, and a second chest joins the first, once the terrain around it is rebuilt. The more containers
   share a 16x16x16 area, the longer that takes.
+- While a lid, bell or head moves, the game draws it with its own lighting, so its shade changes for that time.
 - Baked containers use terrain lighting, so their shading differs slightly from the vanilla model.
 
 ## Build

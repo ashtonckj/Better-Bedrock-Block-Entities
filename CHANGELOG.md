@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Closed chests, trapped chests, copper chests, ender chests and shulker boxes are drawn as part of the terrain mesh
 - Beds, bells and all heads
+- Signs and hanging signs of all kinds of wood, and decorated pots with their designs
 - `/bbbe on`, `/bbbe off` and `/bbbe status`
 - `/bbbe status` shows the time spent on block entities per frame
 
@@ -20,8 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baked block entities at rest skip most of their client-side updates
 - New containers are baked as they appear instead of when they are first drawn, which shortens the lag after `/fill`
 
+- `/bbbe off` returns to vanilla a few chunks at a time instead of all at once
+
 ### Fixed
 
+- Bells hung three pixels too high
+- The color of a bed, the turn of a head and the designs of a pot could stay wrong if they arrived after the block
 - Z-fighting on the sides of shulker boxes
 - Brief z-fighting when a container is placed, opened or closed
 - Two latches for a moment when a single chest becomes a double chest

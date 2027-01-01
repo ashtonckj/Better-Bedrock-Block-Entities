@@ -31,14 +31,16 @@ int gChecks   = 0;
 std::array<std::array<Vec3f, 4>, 6> facesOf(Box const& b) {
     auto const [x0, y0, z0] = b.min;
     auto const [x1, y1, z1] = b.max;
-    return {{
-        {{{x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}}},
-        {{{x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}}},
-        {{{x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0}}},
-        {{{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}}},
-        {{{x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}}},
-        {{{x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}}},
-    }};
+    return {
+        {
+         {{{x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}}},
+         {{{x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}}},
+         {{{x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0}}},
+         {{{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}}},
+         {{{x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}}},
+         {{{x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}}},
+         }
+    };
 }
 
 bool near(float a, float b) { return std::abs(a - b) < 1e-4f; }
@@ -104,12 +106,24 @@ void testQuads() {
     for (int f = 0; f < 4; ++f) {
         shapes.push_back({ModelKind::Bed, 0, bedRotation(static_cast<Horizontal>(f))});
         shapes.push_back({ModelKind::Bed, 1, bedRotation(static_cast<Horizontal>(f))});
-        for (auto const kind : {ModelKind::MobHead, ModelKind::PlayerHead, ModelKind::DragonHead, ModelKind::PiglinHead}) {
+        for (auto const kind :
+             {ModelKind::MobHead, ModelKind::PlayerHead, ModelKind::DragonHead, ModelKind::PiglinHead}) {
             shapes.push_back(wallHead(kind, static_cast<Horizontal>(f)));
             shapes.push_back(floorHead(kind, static_cast<float>(f) * 22.5f));
         }
     }
     shapes.push_back({ModelKind::Bell, 0, bellRotation()});
+    for (int f = 0; f < 4; ++f) {
+        auto const facing = static_cast<Horizontal>(f);
+        for (auto const kind :
+             {ModelKind::StandingSign,
+              ModelKind::WallSign,
+              ModelKind::WallHangingSign,
+              ModelKind::CeilingHangingSign,
+              ModelKind::AttachedHangingSign})
+            shapes.push_back(sign(kind, degreesOf(facing) + (kind == ModelKind::StandingSign ? 22.5f : 0)));
+        shapes.push_back(decoratedPot(facing));
+    }
     for (auto const& shape : shapes) {
         for (int c = 0; c < cuboidCount(shape.kind); ++c) {
             auto const bounds = cuboidBounds(shape, c);
@@ -121,9 +135,11 @@ void testQuads() {
                 CHECK(quad.has_value());
                 if (!quad) continue;
                 visible += quad->visible;
-                for (auto const& uv : quad->uv) CHECK(uv.u > -1e-5f && uv.u < 1.00001f && uv.v > -1e-5f && uv.v < 1.00001f);
+                for (auto const& uv : quad->uv)
+                    CHECK(uv.u > -1e-5f && uv.u < 1.00001f && uv.v > -1e-5f && uv.v < 1.00001f);
                 if (!isMoved(shape, c))
-                    for (int i = 0; i < 4; ++i) CHECK(near(quad->corners[i].x, face[i].x) && near(quad->corners[i].y, face[i].y));
+                    for (int i = 0; i < 4; ++i)
+                        CHECK(near(quad->corners[i].x, face[i].x) && near(quad->corners[i].y, face[i].y));
                 // Same corners in another order and slightly off must give the same texture coordinates.
                 std::array<Vec3f, 4> moved{face[2], face[3], face[0], face[1]};
                 for (auto& p : moved) p.y += 0.004f; // off the exact corners, as in far away places
@@ -134,15 +150,16 @@ void testQuads() {
             // The mask for the game must name the same faces; facesOf() lists them in the order of Face.
             unsigned mask = 0;
             for (unsigned f = 0; f < 6; ++f)
-                if (auto const quad = mapQuad(shape, c, facesOf(*bounds)[f], 1e-3f); quad && quad->visible) mask |= 1u << f;
+                if (auto const quad = mapQuad(shape, c, facesOf(*bounds)[f], 1e-3f); quad && quad->visible)
+                    mask |= 1u << f;
             CHECK(mask == visibleFaces(shape, c));
             if (shape.kind == ModelKind::SingleChest) CHECK(visible == 5);
             if (shape.kind == ModelKind::DoubleChest) CHECK(visible == 4);
         }
     }
-    auto const  south = chest(Horizontal::South);
-    auto const  faces = facesOf(*cuboidBounds(south, 0));
-    std::array  twisted{faces[0][0], faces[0][1], faces[1][0], faces[1][1]};
+    auto const south = chest(Horizontal::South);
+    auto const faces = facesOf(*cuboidBounds(south, 0));
+    std::array twisted{faces[0][0], faces[0][1], faces[1][0], faces[1][1]};
     CHECK(!mapQuad(south, 0, twisted, 1e-3f)); // a diagonal cut is not a face
     // Front of the base: 14..28 x 34..43 in a 64 px texture, lower left corner first.
     auto const front = mapQuad(south, 0, faces[3], 1e-3f);
@@ -152,7 +169,10 @@ void testQuads() {
 
 // The space all final quads of a shape take up.
 Box extentOf(Shape const& shape) {
-    Box extent{{99, 99, 99}, {-99, -99, -99}};
+    Box extent{
+        {99,  99,  99 },
+        {-99, -99, -99}
+    };
     for (int c = 0; c < cuboidCount(shape.kind); ++c)
         for (auto const& face : facesOf(*cuboidBounds(shape, c)))
             for (auto const& p : mapQuad(shape, c, face, 1e-3f)->corners)
@@ -166,7 +186,7 @@ Box extentOf(Shape const& shape) {
 void testBedsBellsAndHeads() {
     auto const bounds = [](Shape const& shape, int c) { return *cuboidBounds(shape, c); };
     for (int f = 0; f < 4; ++f) {
-        auto const direction = static_cast<Horizontal>(f);
+        auto const  direction = static_cast<Horizontal>(f);
         Shape const head{ModelKind::Bed, 0, bedRotation(direction)}, foot{ModelKind::Bed, 1, bedRotation(direction)};
         for (auto const& half : {head, foot}) {
             CHECK(near(bounds(half, 0).min.y, 3.0f / 16) && near(bounds(half, 0).max.y, 9.0f / 16));
@@ -198,7 +218,8 @@ void testBedsBellsAndHeads() {
     }
     auto const floor = extentOf(floorHead(ModelKind::MobHead, 0));
     CHECK(near(floor.min.y, 0) && near(floor.max.y, 0.5f) && near(floor.min.x, 0.25f));
-    auto const east = movedDirection(floorHead(ModelKind::MobHead, 90), 0, {0, 0, -1}); // placed by a player looking west
+    auto const east =
+        movedDirection(floorHead(ModelKind::MobHead, 90), 0, {0, 0, -1}); // placed by a player looking west
     CHECK(near(east.x, 1) && near(east.z, 0));
     // A dragon head stands on the ground and reaches far out of its block; what the game tessellates does not.
     auto const dragon = extentOf(floorHead(ModelKind::DragonHead, 0));
@@ -211,14 +232,47 @@ void testBedsBellsAndHeads() {
     }
     CHECK(!isMoved(chest(Horizontal::West), 0) && !isMoved(floorHead(ModelKind::MobHead, 0), 0));
     CHECK(near(extentOf(floorHead(ModelKind::PiglinHead, 0)).min.y, 0));
-    CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 0).max.y, 13.0f / 16));
-    CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 1).min.y, 4.0f / 16));
+    // Measured in a screenshot of the vanilla bell: the beam it hangs from is at 10 to 12.
+    CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 0).max.y, 10.0f / 16));
+    CHECK(near(bounds({ModelKind::Bell, 0, bellRotation()}, 1).min.y, 1.0f / 16));
+}
+
+void testSignsAndPots() {
+    auto const standing = extentOf(sign(ModelKind::StandingSign, 0));
+    CHECK(near(standing.min.y, 0) && near(standing.min.x, 0) && near(standing.max.x, 1)); // on the ground, a block wide
+    for (int f = 0; f < 4; ++f) {
+        auto const facing = static_cast<Horizontal>(f);
+        auto const south  = chestRotation(facing).apply({0, 0, 1});
+        auto const shape  = sign(ModelKind::WallSign, degreesOf(facing));
+        auto const front  = movedDirection(shape, 0, {0, 0, 1});
+        CHECK(near(front.x, south.x) && near(front.z, south.z));
+        auto const  box = extentOf(shape);
+        Vec3f const middle{(box.min.x + box.max.x) / 2 - 0.5f, 0, (box.min.z + box.max.z) / 2 - 0.5f};
+        CHECK(near(middle.x, -0.4375f * south.x) && near(middle.z, -0.4375f * south.z)); // at the wall behind it
+        for (auto const kind :
+             {ModelKind::WallHangingSign, ModelKind::CeilingHangingSign, ModelKind::AttachedHangingSign}) {
+            auto const hanging = extentOf(sign(kind, degreesOf(facing)));
+            CHECK(near(hanging.min.y, 0) && near(hanging.max.y, 1)); // from the ceiling to the floor
+        }
+    }
+    CHECK(
+        cuboidCount(ModelKind::WallHangingSign) <= MaxCuboids
+        && cuboidCount(ModelKind::AttachedHangingSign) <= MaxCuboids
+    );
+
+    // The front of a pot carries the fourth design, and its left side, seen from the front, the second.
+    auto const pot     = decoratedPot(Horizontal::South);
+    auto const texture = [&](int side) {
+        return mapQuad(pot, 0, facesOf(*cuboidBounds(pot, 0))[side], 1e-3f)->texture;
+    };
+    CHECK(texture(3) == 4 && texture(2) == 1 && texture(4) == 2 && texture(5) == 3 && texture(1) == 0);
+    CHECK(near(extentOf(pot).max.y, 20.0f / 16 - 0.1f / 16));
 }
 
 // The visible faces of a closed shulker box must tile its six sides exactly: any overlap is z-fighting.
 void testShulkerHasNoOverlap() {
     for (int f = 0; f < 6; ++f) {
-        Shape const shape{ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))};
+        Shape const                       shape{ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))};
         std::map<std::array<int, 3>, int> cover; // side, then pixel on that side
         for (int c = 0; c < cuboidCount(shape.kind); ++c) {
             auto const bounds = *cuboidBounds(shape, c);
@@ -282,7 +336,9 @@ struct World {
         return geometry;
     }
 
-    void rebuildAndShow(Pos pos, std::int64_t now) { registry.shown(subChunkOf(pos), build(subChunkOf(pos), {pos}, now)); }
+    void rebuildAndShow(Pos pos, std::int64_t now) {
+        registry.shown(subChunkOf(pos), build(subChunkOf(pos), {pos}, now));
+    }
 };
 
 void testLifecycle() {
@@ -300,7 +356,9 @@ void testLifecycle() {
     CHECK(!world.visit(actor, pos, false, 1100));
     CHECK(world.registry.takeRebuilds(8).empty()); // not asked for again right away
     auto const* mesh = world.build(subChunkOf(pos), {pos}, 1200);
-    CHECK(!world.visit(actor, pos, false, 5000)); // built but not on screen: vanilla keeps drawing, however long it takes
+    CHECK(
+        !world.visit(actor, pos, false, 5000)
+    ); // built but not on screen: vanilla keeps drawing, however long it takes
     world.registry.shown(subChunkOf(pos), mesh);
     CHECK(world.visit(actor, pos, false, 5001)); // on screen: swapped at once
     CHECK(world.made == 2);
@@ -311,7 +369,7 @@ void testLifecycle() {
     mesh = world.build(subChunkOf(pos), {pos}, 6010);
     CHECK(world.visit(actor, pos, true, 6020));
     world.registry.shown(subChunkOf(pos), mesh);
-    CHECK(!world.visit(actor, pos, true, 6030)); // gone from the mesh: vanilla draws the moving lid
+    CHECK(!world.visit(actor, pos, true, 6030));  // gone from the mesh: vanilla draws the moving lid
     CHECK(!world.visit(actor, pos, false, 7000)); // closed again
     CHECK(world.registry.takeRebuilds(8).size() == 1);
     CHECK(!world.visit(actor, pos, false, 7100));
@@ -398,8 +456,8 @@ void testQueueFilter() {
     world.registry.shown({0, 0, 0}, world.build({0, 0, 0}, {posOf(0)}, 4)); // two are gone from the mesh on screen
     CHECK((filter(-1) == std::vector<int>{1, 2, 7}));
     // Only seen by the filter, which has to be enough not to be forgotten.
-    auto const          later = world.registry.settings.forgetMs + 5000;
-    std::vector<int>    queue{0};
+    auto const       later = world.registry.settings.forgetMs + 5000;
+    std::vector<int> queue{0};
     (void)world.registry.removeBaked(queue, later, [&](int i) -> std::optional<ActorState> {
         return ActorState{&actors[i], posOf(i), nullptr, nullptr, false};
     });
@@ -410,9 +468,9 @@ void testQueueFilter() {
 
 // Containers that the game announces are in its own first mesh, so they are never drawn one by one.
 void testAnnounced() {
-    World     world;
-    int       actor{};
-    Pos const pos{5, 5, 5};
+    World      world;
+    int        actor{};
+    Pos const  pos{5, 5, 5};
     auto const announce = [&](std::int64_t now) {
         world.registry.announce({&actor, pos, &world.block, nullptr, false}, now, [&] {
             ++world.made;
@@ -520,16 +578,37 @@ void testReconsiders() {
     CHECK(made == 2);
 }
 
+// The color of a bed arrives after the bed itself.
+void testVariant() {
+    World      world;
+    int        actor{};
+    auto const visit = [&](std::uint64_t variant, std::int64_t now) {
+        return world.registry.visit({&actor, {}, &world.block, nullptr, false, variant}, now, [&] {
+            ++world.made;
+            return std::vector<PartPtr>{world.part({})};
+        });
+    };
+    visit(14, 0);
+    world.rebuildAndShow({}, 1);
+    CHECK(visit(14, 2) && world.made == 1 && world.registry.isAnythingShown());
+    CHECK(!world.registry.rests({&actor, {}, nullptr, nullptr, false, 3}));
+    CHECK(visit(3, 3) && world.made == 2); // covered by the old color until the new mesh is there
+    CHECK(world.registry.takeRebuilds(0).size() == 1);
+    world.registry.settings.gentle = true;
+    world.registry.releaseAll();
+    CHECK(world.registry.takeRebuilds(0).empty() && world.registry.takeRebuilds(1).size() == 1);
+}
+
 // Meshers racing with the main thread: whatever is left out of drawing at rest must be on screen.
 void testThreads() {
-    World                    world;
-    std::atomic<bool>        stop{false};
-    std::vector<int>         actors(64);
-    auto const               posOf = [](int i) { return Pos{(i % 4) * 16, i / 4, 0}; };
-    std::vector<std::thread> meshers;
-    std::mutex               readyMutex;
+    World                                    world;
+    std::atomic<bool>                        stop{false};
+    std::vector<int>                         actors(64);
+    auto const                               posOf = [](int i) { return Pos{(i % 4) * 16, i / 4, 0}; };
+    std::vector<std::thread>                 meshers;
+    std::mutex                               readyMutex;
     std::vector<std::pair<Pos, void const*>> ready;
-    std::vector<int>         memory(4096);
+    std::vector<int>                         memory(4096);
     for (int t = 0; t < 4; ++t)
         meshers.emplace_back([&, t] {
             for (int n = 0; !stop; ++n) {
@@ -556,7 +635,8 @@ void testThreads() {
             for (auto const& [chunk, geometry] : ready) world.registry.shown(chunk, geometry);
             ready.clear();
         }
-        for (int i = 0; i < 64; ++i) hidden += world.visit(actors[i], posOf(i), (frame / 100 + i) % 7 == 0, 1000 + frame);
+        for (int i = 0; i < 64; ++i)
+            hidden += world.visit(actors[i], posOf(i), (frame / 100 + i) % 7 == 0, 1000 + frame);
         (void)world.registry.takeRebuilds(16);
         if (frame % 1000 == 999) world.registry.releaseAll();
     }
@@ -567,10 +647,10 @@ void testThreads() {
 
 // 30,000 containers in view: `--bench` prints what the filter costs per frame.
 void bench() {
-    World            world;
-    constexpr int    Count = 30000;
-    std::vector<int> actors(Count), queue(Count);
-    auto const       posOf = [](int i) { return Pos{i % 31, i / 961, i / 31 % 31}; };
+    World                                          world;
+    constexpr int                                  Count = 30000;
+    std::vector<int>                               actors(Count), queue(Count);
+    auto const                                     posOf = [](int i) { return Pos{i % 31, i / 961, i / 31 % 31}; };
     std::map<std::array<int, 3>, std::vector<Pos>> chunks;
     for (int i = 0; i < Count; ++i) {
         world.visit(actors[i], posOf(i), false, 0);
@@ -603,6 +683,7 @@ void dump() {
                 auto const quad = mapQuad(shape, c, face, 1e-3f);
                 if (!quad || !quad->visible) continue;
                 std::printf("%s", name);
+                if (shape.kind == ModelKind::DecoratedPot) std::printf("#%d", quad->texture);
                 for (int i = 0; i < 4; ++i) {
                     auto const& p = quad->corners[i];
                     std::printf(
@@ -633,13 +714,35 @@ void dump() {
         print(("bed" + std::to_string(f)).c_str(), {ModelKind::Bed, 1, r}, {});
         print(("wall" + std::to_string(f)).c_str(), wallHead(ModelKind::MobHead, direction), {});
         print(("head" + std::to_string(f)).c_str(), floorHead(ModelKind::MobHead, static_cast<float>(f) * 22.5f), {});
-        print(("dragon" + std::to_string(f)).c_str(), floorHead(ModelKind::DragonHead, static_cast<float>(f) * 22.5f), {});
-        print(("piglin" + std::to_string(f)).c_str(), floorHead(ModelKind::PiglinHead, static_cast<float>(f) * 22.5f), {});
+        print(
+            ("dragon" + std::to_string(f)).c_str(),
+            floorHead(ModelKind::DragonHead, static_cast<float>(f) * 22.5f),
+            {}
+        );
+        print(
+            ("piglin" + std::to_string(f)).c_str(),
+            floorHead(ModelKind::PiglinHead, static_cast<float>(f) * 22.5f),
+            {}
+        );
         print(("steve" + std::to_string(f)).c_str(), wallHead(ModelKind::PlayerHead, direction), {});
+    }
+    for (int f = 0; f < 4; ++f) {
+        auto const facing = static_cast<Horizontal>(f);
+        auto const name   = std::to_string(f);
+        print(("sign" + name).c_str(), sign(ModelKind::StandingSign, static_cast<float>(f) * 22.5f), {});
+        print(("sign" + std::to_string(f + 4)).c_str(), sign(ModelKind::WallSign, degreesOf(facing)), {});
+        print(("hang" + name).c_str(), sign(ModelKind::WallHangingSign, degreesOf(facing)), {});
+        print(("hang" + std::to_string(f + 4)).c_str(), sign(ModelKind::CeilingHangingSign, degreesOf(facing)), {});
+        print(("hangv" + name).c_str(), sign(ModelKind::AttachedHangingSign, static_cast<float>(f) * 22.5f), {});
+        print(("pot" + name).c_str(), decoratedPot(facing), {});
     }
     print("bell0", {ModelKind::Bell, 0, bellRotation()}, {});
     for (int f = 0; f < 6; ++f)
-        print(("shulker" + std::to_string(f)).c_str(), {ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))}, {});
+        print(
+            ("shulker" + std::to_string(f)).c_str(),
+            {ModelKind::ShulkerBox, 0, shulkerRotation(static_cast<Face>(f))},
+            {}
+        );
 }
 
 } // namespace
@@ -658,7 +761,9 @@ int main(int argc, char** argv) {
     testPairing();
     testQuads();
     testBedsBellsAndHeads();
+    testSignsAndPots();
     testShulkerHasNoOverlap();
+    testVariant();
     testLifecycle();
     testSingleBecomesDouble();
     testScreenReports();
