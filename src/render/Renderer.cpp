@@ -77,7 +77,7 @@ struct Stats {
 Stats           gStats, gLastSecond;
 std::thread::id gMainThread;
 
-int                gTicks{}, gFrame{};
+int                gTicks{};
 bool               gReportedGiveUp{};
 std::optional<int> gDimension;
 
@@ -116,7 +116,9 @@ private:
 
 // Switched off, but the terrain still contains block entities. They leave it a few chunks at a time: thousands that
 // return to vanilla in one frame, together with the rebuild of every chunk, are more than some graphics drivers take.
-bool gReleasing = false; // main thread
+bool gReleasing = false; // main thread: the whole mod is being switched off
+bool gLeaving   = false; // main thread: some kinds of blocks are
+int  gDrawDepth = 0;     // main thread: above 0 while the game draws block entities
 
 bool active() { return gConfig.enabled || gReleasing; }
 
@@ -162,16 +164,12 @@ bool drawShaded(
     Block const&            block,
     Vec3 const&             position
 ) {
-    constexpr int Limit = 64; // per frame; the game is faster if there are many
-    static int    frame = -1, count = 0;
-    if (!gConfig.enabled || !gConfig.terrainShade || !onMainThread() || !canBeSubject(actor)) return false;
+    if (!gConfig.enabled || gDrawDepth == 0 || !onMainThread() || !canBeSubject(actor)) return false;
     auto const subject = subjectOf(actor);
     if (!subject || subject->trailing) return false;
-    if (std::exchange(frame, gFrame) != gFrame) count = 0;
-    if (++count > Limit) return false;
-    auto const parts = makeMovingParts(region, actor, block, context.mFrameAlpha);
+    auto parts = makeMovingParts(region, actor, block, context.mFrameAlpha);
     if (parts.empty() || isBroken(parts.front()->shape.kind)) return false;
-    if (!drawLikeTerrain(context, region, parts, position)) return false;
+    if (!queueMoving(context, region, std::move(parts), position)) return false;
     ++gStats.shaded;
     return true;
 }
@@ -524,7 +522,7 @@ LL_TYPE_INSTANCE_HOOK(
 
 // ---- main thread: collecting block entities ----
 
-int gQueueDepth = 0, gDrawDepth = 0, gTickDepth = 0;
+int gQueueDepth = 0, gTickDepth = 0;
 
 LocalPlayer* localPlayer() {
     auto client = ll::service::getClientInstance();
@@ -613,6 +611,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     Timer const timer(gStats.drawNs, gDrawDepth);
     origin(context, alphaLayer);
+    if (onMainThread()) drawMoving(context);
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -626,6 +625,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     Timer const timer(gStats.drawNs, gDrawDepth);
     origin(context, alphaLayer);
+    if (onMainThread()) drawMoving(context);
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -639,7 +639,6 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     origin(screen, frame);
     ++gStats.frames;
-    ++gFrame;
     gRegistry.nextFrame();
     // Containers that open or close should not have to wait for the next tick.
     requestRebuilds(0);
@@ -969,19 +968,24 @@ void configure(Config const& config) {
     gConfig               = config;
     configureSubjects(config);
     for (auto& [pos, column] : gColumns) column.dirty = true;
-    if (!config.enabled && (wasEnabled || gReleasing) && gRegistry.isAnythingShown()) {
-        gReleasing                = true;
-        gRegistry.settings.gentle = true;
-        gRegistry.settings.holdMs = 120000; // each one waits for its chunk
-        gRegistry.releaseGradually();
+    auto const isLeaving = [](core::Part const& part) { return !isSwitchedOn(part); };
+    if (config.enabled && !wasEnabled) return finishRelease();
+    if (!config.enabled && !wasEnabled && !gReleasing) return;
+    gRegistry.forgetReleased();
+    if (!gRegistry.isShown(isLeaving)) {
+        if (!config.enabled) finishRelease();
         return;
     }
-    finishRelease();
+    gReleasing                = !config.enabled;
+    gLeaving                  = config.enabled;
+    gRegistry.settings.gentle = true;
+    gRegistry.settings.holdMs = 120000; // each one waits for its chunk
+    gRegistry.releaseGradually(isLeaving);
 }
 
 static void finishRelease() {
-    gReleasing         = false;
-    gRegistry.settings = {};
+    gReleasing = gLeaving = false;
+    gRegistry.settings    = {};
     gRegistry.releaseAll();
 }
 
@@ -1005,9 +1009,15 @@ void tick() {
         gColumns.clear();
     }
 
-    if (gReleasing) {
+    if (gReleasing || gLeaving) {
         requestRebuilds(1 + gRegistry.counts().pendingRebuilds / 200);
-        if (!gRegistry.isAnythingShown()) finishRelease();
+        if (gTicks % 5 == 0 && !gRegistry.isShown([](core::Part const& part) { return !isSwitchedOn(part); })) {
+            if (gReleasing) finishRelease();
+            else {
+                gLeaving           = false;
+                gRegistry.settings = {};
+            }
+        }
     } else {
         requestRebuilds(static_cast<std::size_t>(gConfig.rebuildsPerTick));
     }
@@ -1047,8 +1057,8 @@ std::string statusText() {
     auto const perFrame = [&](std::int64_t ns) { return static_cast<double>(ns) / 1e6 / frames; };
     return std::format(
         "Better Bedrock Block Entities: {}\n"
-        "Seen: {}, baked: {}, not supported: {}, gave up: {}, rebuilds waiting: {}\n"
-        "Per frame: {} at rest, {} left out, {} drawn the vanilla way, {} moving with terrain shade\n"
+        "Seen: {}, part of the terrain: {}, not supported: {}, gave up: {}, rebuilds waiting: {}\n"
+        "Per frame: {} at rest, {} left out, {} drawn by the game, {} moving\n"
         "Milliseconds per frame: collecting {:.2f}, filtering {:.2f}, drawing {:.2f}, ticking {:.2f}\n"
         "Pistons updated per tick: {}",
         state,

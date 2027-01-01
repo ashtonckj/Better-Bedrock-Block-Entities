@@ -25,6 +25,9 @@ struct Subject {
 
 void configureSubjects(Config const& config);
 
+// False if the mod or this kind of block is switched off.
+[[nodiscard]] bool isSwitchedOn(core::Part const& part);
+
 [[nodiscard]] std::optional<Subject> subjectOf(BlockActor& actor);
 
 // Cheap and callable from any thread, unlike everything else here.

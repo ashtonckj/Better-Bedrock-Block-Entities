@@ -113,11 +113,6 @@ bool BakeRegistry::shown(Pos const& subChunk, void const* geometry) {
     return any;
 }
 
-bool BakeRegistry::isAnythingShown() const {
-    std::lock_guard const guard(mScreenMutex);
-    return !mShownParts.empty();
-}
-
 bool BakeRegistry::isCovered(Pos const& pos) const {
     std::lock_guard const guard(mScreenMutex);
     return mShownParts.contains(pos);
@@ -197,12 +192,16 @@ void BakeRegistry::releaseAll() {
     mRecords.clear();
 }
 
-void BakeRegistry::releaseGradually() {
+void BakeRegistry::forgetReleased() {
     std::lock_guard const guard(mRecordMutex);
     mResting.clear();
-    for (auto& [actor, record] : mRecords)
-        for (auto const& part : record.parts)
-            if (part->wanted.exchange(false)) request(part->pos, false);
+    std::erase_if(mRecords, [&](auto& entry) {
+        auto& parts = entry.second.parts;
+        for (auto const& part : parts)
+            if (part->wanted.load() || part->onScreen.load() != 0) return false;
+        for (auto const& part : parts) unpublish(part);
+        return true;
+    });
 }
 
 void BakeRegistry::clear() {

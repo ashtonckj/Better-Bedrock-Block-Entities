@@ -2,7 +2,7 @@
 
 #include "core/BakeRegistry.h"
 
-#include <span>
+#include <vector>
 
 class BaseActorRenderContext;
 class BlockSource;
@@ -20,12 +20,16 @@ namespace bbbe::render {
 // Remembers how the game sets up a tessellator for terrain. Callable from any thread.
 void noteTerrainSettings(BlockTessellator const& blocks);
 
-// `position` is where the block of the first part is to be drawn. Returns false if nothing was drawn.
-[[nodiscard]] bool drawLikeTerrain(
-    BaseActorRenderContext&        context,
-    BlockSource&                   region,
-    std::span<core::PartPtr const> parts,
-    Vec3 const&                    position
+// Notes something to draw at the end of the pass. `position` is where the block of the first part goes. Returns false
+// if the game has to draw it.
+[[nodiscard]] bool queueMoving(
+    BaseActorRenderContext&    context,
+    BlockSource&               region,
+    std::vector<core::PartPtr> parts,
+    Vec3 const&                position
 );
+
+// Draws everything noted since the last time, all at once.
+void drawMoving(BaseActorRenderContext& context);
 
 } // namespace bbbe::render

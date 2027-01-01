@@ -23,7 +23,7 @@ public:
     bool disable();
 
     void setEnabled(bool enabled);
-    void setTerrainShade(bool enabled);
+    void setOption(Option const& option, bool value);
 
 private:
     void applyConfig();

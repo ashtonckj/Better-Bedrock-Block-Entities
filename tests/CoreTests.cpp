@@ -798,7 +798,7 @@ void testVariant() {
     };
     visit(14, 0);
     world.rebuildAndShow({}, 1);
-    CHECK(visit(14, 2) && world.made == 1 && world.registry.isAnythingShown());
+    CHECK(visit(14, 2) && world.made == 1 && world.registry.isShown([](Part const&) { return true; }));
     CHECK(!world.registry.rests({&actor, {}, nullptr, nullptr, false, 3}));
     CHECK(visit(3, 3) && world.made == 2); // covered by the old color until the new mesh is there
     CHECK(world.registry.takeRebuilds(0).size() == 1);
@@ -836,6 +836,41 @@ void testRunningPiston() {
     // While the mod is being switched off, everything waits for its chunk.
     world.registry.settings.gentle = true;
     CHECK(visit(true, 1, 9010) && visit(true, 1, 9500));
+}
+
+// One kind of block is switched off in the game while another one stays.
+void testSwitchingOneKindOff() {
+    World     world;
+    int       chest{}, banner{};
+    Pos const chestPos{0, 0, 0}, bannerPos{40, 0, 0}, bannerChunk{2, 0, 0};
+    for (auto [actor, pos] : {
+             std::pair{&chest,  chestPos },
+             {&banner, bannerPos}
+    }) {
+        world.visit(*actor, pos, false, 0);
+        world.rebuildAndShow(pos, 1);
+        CHECK(world.visit(*actor, pos, false, 2));
+    }
+    (void)world.registry.takeRebuilds(99);
+    auto const isBanner            = [&](Part const& part) { return part.pos == bannerPos; };
+    world.registry.settings.gentle = true;
+    world.registry.settings.holdMs = 120000;
+    world.registry.releaseGradually(isBanner);
+    auto const rebuilds = world.registry.takeRebuilds(99);
+    CHECK(rebuilds.size() == 1 && !rebuilds.front().urgent && rebuilds.front().subChunk == bannerChunk);
+    // It keeps its look until its chunk is done, and the chest does not notice.
+    CHECK(world.visit(banner, bannerPos, true, 9000) && world.registry.isShown(isBanner));
+    CHECK(world.visit(chest, chestPos, false, 9000));
+    world.rebuildAndShow(bannerPos, 9001);
+    CHECK(!world.visit(banner, bannerPos, true, 9002) && !world.registry.isShown(isBanner));
+    // Switched on again it starts anew, without waiting and without an urgent rebuild.
+    int const made = world.made;
+    world.registry.forgetReleased();
+    CHECK(world.registry.counts().tracked == 1);
+    world.visit(banner, bannerPos, false, 9003);
+    CHECK(world.made == made + 1 && world.registry.takeRebuilds(0).empty());
+    CHECK(world.registry.takeRebuilds(9).size() == 1);
+    CHECK(world.visit(chest, chestPos, false, 9003));
 }
 
 void testThreads() {
@@ -1060,6 +1095,7 @@ int main(int argc, char** argv) {
     testShulkerHasNoOverlap();
     testVariant();
     testRunningPiston();
+    testSwitchingOneKindOff();
     testRetry();
     testLifecycle();
     testSingleBecomesDouble();

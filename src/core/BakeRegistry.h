@@ -198,11 +198,27 @@ public:
     // Drops actors that were not drawn for a while.
     void sweep(std::int64_t now);
 
-    // Takes everything out of the mesh bit by bit. Each one keeps its look until then, see visit().
-    void releaseGradually();
+    // Takes the chosen parts out of the mesh bit by bit. Each one keeps its look until then, see visit().
+    template <class Choose>
+    void releaseGradually(Choose&& choose) {
+        std::lock_guard const guard(mRecordMutex);
+        mResting.clear();
+        for (auto& [actor, record] : mRecords)
+            for (auto const& part : record.parts)
+                if (choose(*part) && part->wanted.exchange(false)) request(part->pos, false);
+    }
 
-    // True while anything of ours is on screen as terrain.
-    [[nodiscard]] bool isAnythingShown() const;
+    // True while any of the chosen parts is on screen as terrain.
+    template <class Choose>
+    [[nodiscard]] bool isShown(Choose&& choose) const {
+        std::lock_guard const guard(mScreenMutex);
+        return std::any_of(mShownParts.begin(), mShownParts.end(), [&](auto const& entry) {
+            return choose(*entry.second);
+        });
+    }
+
+    // Forgets what is neither on screen nor meant to be, so that it starts anew when it is looked at again.
+    void forgetReleased();
 
     // Takes everything out of the mesh again.
     void releaseAll();

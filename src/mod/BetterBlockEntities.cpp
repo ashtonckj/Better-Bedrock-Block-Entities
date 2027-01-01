@@ -64,8 +64,8 @@ void BetterBlockEntities::setEnabled(bool enabled) {
     saveConfig();
 }
 
-void BetterBlockEntities::setTerrainShade(bool enabled) {
-    mConfig.terrainShade = enabled;
+void BetterBlockEntities::setOption(Option const& option, bool value) {
+    mConfig.*option.value = value;
     applyConfig();
     saveConfig();
 }

@@ -620,10 +620,47 @@ bool isLidMoving(ChestBlockActor const& actor) {
     return actor.mIsOpen || actor.mOpenness > 0 || actor.mOldOpenness > 0;
 }
 
-// When baking is switched off everything returns to vanilla the way a container does whose lid moves.
+static bool isSwitchedOn(BlockActorType type) {
+    switch (type) {
+    case BlockActorType::Chest:
+        return gConfig.chests;
+    case BlockActorType::EnderChest:
+        return gConfig.enderChests;
+    case BlockActorType::ShulkerBox:
+        return gConfig.shulkerBoxes;
+    case BlockActorType::Bed:
+        return gConfig.beds;
+    case BlockActorType::Bell:
+        return gConfig.bells;
+    case BlockActorType::Skull:
+        return gConfig.heads;
+    case BlockActorType::Sign:
+    case BlockActorType::HangingSign:
+        return gConfig.signs;
+    case BlockActorType::DecoratedPot:
+        return gConfig.decoratedPots;
+    case BlockActorType::Banner:
+        return gConfig.banners;
+    case BlockActorType::CopperGolemStatue:
+        return gConfig.copperGolemStatues;
+    case BlockActorType::PistonArm:
+        return gConfig.pistons;
+    default:
+        return false;
+    }
+}
+
+bool isSwitchedOn(core::Part const& part) {
+    if (!gConfig.enabled) return false;
+    // A stretched out arm belongs to the block in front, which has no block entity.
+    if (part.shape.kind == ModelKind::PistonArm) return gConfig.pistons;
+    return isSwitchedOn(static_cast<Block const*>(part.block)->mBlockType->mBlockEntityType);
+}
+
+// What is switched off returns to vanilla the way a container does whose lid moves.
 std::optional<Subject> subjectOf(BlockActor& actor) {
     auto subject = bakeableSubjectOf(actor);
-    if (subject && !gConfig.enabled) subject->state.animating = true;
+    if (subject && (!gConfig.enabled || !isSwitchedOn(actor.mType))) subject->state.animating = true;
     return subject;
 }
 
@@ -634,21 +671,14 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
     };
     switch (actor.mType) {
     case BlockActorType::Chest:
-        if (!gConfig.chests) return std::nullopt;
-        break;
     case BlockActorType::EnderChest:
-        if (!gConfig.enderChests) return std::nullopt;
-        break;
     case BlockActorType::ShulkerBox:
-        if (!gConfig.shulkerBoxes) return std::nullopt;
         break;
     case BlockActorType::Bed:
-        if (!gConfig.beds) return std::nullopt;
         // The color arrives after the block, like the turn of a head and the designs of a pot.
         subject.state.variant = static_cast<std::uint64_t>(static_cast<BedBlockActor&>(actor).mDyeColor);
         return subject;
     case BlockActorType::Skull:
-        if (!gConfig.heads) return std::nullopt;
         // Powered dragon and piglin heads move their mouths and ears.
         subject.state.animating = gConfig.animations && static_cast<SkullBlockActor&>(actor).mIsDoingAnimation;
         subject.state.variant =
@@ -656,18 +686,15 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
         return subject;
     case BlockActorType::Sign:
     case BlockActorType::HangingSign: {
-        if (!gConfig.signs) return std::nullopt;
         subject.textOnTop = hasText(static_cast<SignBlockActor&>(actor));
         // Without the means to draw only the text, a sign that gets some has to leave the terrain again.
         subject.state.variant = subject.textOnTop && !canHideBoards() ? 1 : 0;
         return subject;
     }
     case BlockActorType::Banner:
-        if (!gConfig.banners) return std::nullopt;
         subject.state.variant = flagVariant(static_cast<BannerBlockActor&>(actor));
         return subject;
     case BlockActorType::PistonArm: {
-        if (!gConfig.pistons) return std::nullopt;
         auto const& piston      = static_cast<PistonBlockActor&>(actor);
         subject.state.animating = isPistonMoving(piston);
         subject.state.holdMs    = PistonHoldMs;
@@ -675,12 +702,10 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
         return subject;
     }
     case BlockActorType::CopperGolemStatue:
-        if (!gConfig.copperGolemStatues) return std::nullopt;
         subject.state.variant =
             static_cast<std::uint32_t>(static_cast<int>(static_cast<SerializedActorBlockActor&>(actor).mPose));
         return subject;
     case BlockActorType::DecoratedPot: {
-        if (!gConfig.decoratedPots) return std::nullopt;
         auto& pot               = static_cast<DecoratedPotBlockActor&>(actor);
         subject.state.animating = gConfig.animations && pot.mAnimation != DecoratedPotAnimation::Idle;
         std::uint64_t designs   = 0;
@@ -690,7 +715,6 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
         return subject;
     }
     case BlockActorType::Bell:
-        if (!gConfig.bells) return std::nullopt;
         subject.state.animating = gConfig.animations && static_cast<BellBlockActor&>(actor).mRinging;
         subject.signalsChange   = false;
         return subject;
@@ -711,7 +735,7 @@ static std::optional<Subject> bakeableSubjectOf(BlockActor& actor) {
 }
 
 std::vector<PartPtr> makeParts(BlockSource& region, BlockActor& actor, Block const& block) {
-    if (!gConfig.enabled) return {};
+    if (!gConfig.enabled || !isSwitchedOn(actor.mType)) return {};
     // Item icons, held items and moving blocks use actors that are not in the world.
     if (region.getBlockEntity(actor.mPosition.get()) != &actor) return {};
     switch (actor.mType) {

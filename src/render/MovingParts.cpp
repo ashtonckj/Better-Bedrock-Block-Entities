@@ -19,8 +19,12 @@
 #include "mc/deps/minecraft_renderer/resources/ClientTexture.h"
 #include "mc/deps/minecraft_renderer/resources/OffscreenCaptureDescription.h"
 #include "mc/deps/minecraft_renderer/resources/ServerTexture.h"
+#include "mc/deps/renderer/Camera.h"
+#include "mc/deps/renderer/MatrixStack.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/block/Block.h"
+
+#include <glm/glm.hpp>
 
 #include <array>
 #include <cstddef>
@@ -28,6 +32,7 @@
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace bbbe::render {
 
@@ -140,76 +145,44 @@ bool fail(std::string_view reason) {
     return false;
 }
 
-} // namespace
+struct Moving {
+    BlockSource*               region;
+    std::vector<core::PartPtr> parts;
+    core::Vec3f                position;
+    std::size_t                layer;
+};
 
-void noteTerrainSettings(BlockTessellator const& blocks) {
-    std::unique_lock const guard(gSettingsMutex, std::try_to_lock);
-    if (guard) gSettings = settingsOf(blocks);
+// Main thread: what moves in this pass.
+std::vector<Moving> gQueue;
+glm::mat4           gWorldMatrix;
+
+// Everything of the game's that is needed for drawing.
+struct Means {
+    MovingBlockActorRenderer* renderer;
+    TerrainSettings           settings;
+    mce::ClientTexture const *atlas, *light;
+};
+
+std::optional<Means> means(BaseActorRenderContext& context) {
+    auto* const renderer = rendererFor<MovingBlockActorRenderer>(BlockActorRendererId::MovingBlock);
+    if (!renderer) return std::nullopt;
+    auto const  data  = renderer->mAtlasTexture->mClientTexture.get();
+    auto const* atlas = data ? &data->mClientTexture.get() : nullptr;
+    auto const* light = lightTextureOf(context);
+    if (!atlas || !light) return std::nullopt;
+    std::lock_guard const guard(gSettingsMutex);
+    if (!gSettings) return std::nullopt; // no terrain with a block entity so far
+    return Means{renderer, *gSettings, atlas, light};
 }
 
-bool drawLikeTerrain(
-    BaseActorRenderContext&        context,
-    BlockSource&                   region,
-    std::span<core::PartPtr const> parts,
-    Vec3 const&                    position
-) {
-    if (gFailed || parts.empty()) return false;
-    auto* const renderer = rendererFor<MovingBlockActorRenderer>(BlockActorRendererId::MovingBlock);
-    if (!renderer) return false;
-    std::optional<TerrainSettings> settings;
-    {
-        std::lock_guard const guard(gSettingsMutex);
-        settings = gSettings;
-    }
-    if (!settings) return false; // no terrain with a block entity so far
-
-    auto&       screen      = context.mScreenContext;
-    auto&       tessellator = screen.tessellator;
-    auto const* block       = static_cast<Block const*>(parts.front()->block);
-    auto const* graphics    = BlockGraphics::getForBlock(*block);
-    if (!graphics || tessellator.mTessellating) return false;
-    // The insides of an open shulker box have holes in their texture.
-    BlockRenderLayer const blockLayer = parts.front()->shape.kind == core::ModelKind::ShulkerBox
-                                          ? BlockRenderLayer::RenderlayerAlphatest
-                                          : graphics->mRenderLayer;
-    auto const             layer      = static_cast<std::size_t>(blockLayer);
-    if (layer >= static_cast<std::size_t>(BlockRenderLayer::RenderlayerCount)) return false;
-    auto const& material = renderer->mBlockMaterials[layer];
-    auto const  data     = renderer->mAtlasTexture->mClientTexture.get();
-    auto const* atlas    = data ? &data->mClientTexture.get() : nullptr;
-    auto const* light    = lightTextureOf(context);
-    if (!atlas || !light) return false;
-
-    tessellator.begin({}, mce::PrimitiveMode::QuadList, 0, false);
-    bool complete = true;
-    {
-        auto&              blocks = renderer->mBlockTessellator;
-        TerrainScope const scope(blocks, region, *settings);
-        auto const&        first = parts.front()->pos;
-        for (auto const& part : parts) {
-            core::Vec3f const target{
-                position.x + static_cast<float>(part->pos.x - first.x),
-                position.y + static_cast<float>(part->pos.y - first.y),
-                position.z + static_cast<float>(part->pos.z - first.z)
-            };
-            BlockPos const pos{part->pos.x, part->pos.y, part->pos.z};
-            complete =
-                complete && emitPart(blocks, tessellator, *static_cast<Block const*>(part->block), pos, *part, &target);
-        }
-    }
-    if (!complete || tessellator.mMeshData->mPositions->empty()) {
-        // Leaves the tessellator ready for the next one.
-        auto const discarded =
-            tessellator.end(Tessellator::UploadMode::Never, "bbbe", SupplementaryFieldAutoGenerationMode::None);
-        return complete || fail("unexpected mesh data");
-    }
-    // The same steps as in the game's renderer for moving blocks.
-    std::array const textures{atlas, light};
-    auto const       mesh   = tessellator.end(Tessellator::UploadMode::Buffered, "bbbe", fieldsFor(*settings));
+// The same steps as in the game's renderer for moving blocks.
+void drawMesh(ScreenContext& screen, Means const& use, std::size_t layer) {
+    std::array const textures{use.atlas, use.light};
+    auto const       mesh = screen.tessellator.end(Tessellator::UploadMode::Buffered, "bbbe", fieldsFor(use.settings));
     bool const       before = std::exchange(screen.isDrawingMovingBlock, true);
     mesh.renderMesh(
         screen,
-        material,
+        use.renderer->mBlockMaterials[layer],
         gsl::span<mce::ClientTexture const*>{const_cast<mce::ClientTexture const**>(textures.data()), textures.size()},
         0,
         0,
@@ -217,7 +190,91 @@ bool drawLikeTerrain(
         nullptr
     );
     screen.isDrawingMovingBlock = before;
+}
+
+// One mesh for everything of a layer, as every draw call costs about as much as the mesh of a whole chest.
+bool drawLayer(ScreenContext& screen, Means const& use, std::vector<Moving> const& queue, std::size_t layer) {
+    constexpr std::size_t MaxVertices = 30000; // indices may be 16 bits wide
+    auto&                 tessellator = screen.tessellator;
+    auto&                 blocks      = use.renderer->mBlockTessellator;
+    bool                  started     = false;
+    for (auto const& moving : queue) {
+        if (moving.layer != layer) continue;
+        if (!std::exchange(started, true)) tessellator.begin({}, mce::PrimitiveMode::QuadList, 0, false);
+        TerrainScope const scope(blocks, *moving.region, use.settings);
+        auto const&        first = moving.parts.front()->pos;
+        for (auto const& part : moving.parts) {
+            core::Vec3f const target{
+                moving.position.x + static_cast<float>(part->pos.x - first.x),
+                moving.position.y + static_cast<float>(part->pos.y - first.y),
+                moving.position.z + static_cast<float>(part->pos.z - first.z)
+            };
+            BlockPos const pos{part->pos.x, part->pos.y, part->pos.z};
+            if (emitPart(blocks, tessellator, *static_cast<Block const*>(part->block), pos, *part, &target)) continue;
+            // Leaves the tessellator ready for the next one.
+            auto const discarded =
+                tessellator.end(Tessellator::UploadMode::Never, "bbbe", SupplementaryFieldAutoGenerationMode::None);
+            return fail("unexpected mesh data");
+        }
+        if (tessellator.mMeshData->mPositions->size() < MaxVertices) continue;
+        drawMesh(screen, use, layer);
+        started = false;
+    }
+    if (!started) return true;
+    if (!tessellator.mMeshData->mPositions->empty()) {
+        drawMesh(screen, use, layer);
+        return true;
+    }
+    auto const discarded =
+        tessellator.end(Tessellator::UploadMode::Never, "bbbe", SupplementaryFieldAutoGenerationMode::None);
     return true;
+}
+
+} // namespace
+
+void noteTerrainSettings(BlockTessellator const& blocks) {
+    std::unique_lock const guard(gSettingsMutex, std::try_to_lock);
+    if (guard) gSettings = settingsOf(blocks);
+}
+
+bool queueMoving(
+    BaseActorRenderContext&    context,
+    BlockSource&               region,
+    std::vector<core::PartPtr> parts,
+    Vec3 const&                position
+) {
+    if (gFailed || parts.empty() || !means(context)) return false;
+    auto const* graphics = BlockGraphics::getForBlock(*static_cast<Block const*>(parts.front()->block));
+    if (!graphics) return false;
+    // The insides of an open shulker box have holes in their texture.
+    auto const layer = static_cast<std::size_t>(
+        parts.front()->shape.kind == core::ModelKind::ShulkerBox ? BlockRenderLayer::RenderlayerAlphatest
+                                                                 : graphics->mRenderLayer
+    );
+    if (layer >= static_cast<std::size_t>(BlockRenderLayer::RenderlayerCount)) return false;
+    if (gQueue.empty()) gWorldMatrix = context.mScreenContext.camera.worldMatrixStack->top()._m.get();
+    gQueue.push_back({
+        &region,
+        std::move(parts),
+        {position.x, position.y, position.z},
+        layer
+    });
+    return true;
+}
+
+void drawMoving(BaseActorRenderContext& context) {
+    if (gQueue.empty()) return;
+    auto const queue  = std::exchange(gQueue, {});
+    auto const use    = means(context);
+    auto&      screen = context.mScreenContext;
+    if (!use || screen.tessellator.mTessellating) return;
+
+    // The positions are meant for the matrix that was in use when the game wanted to draw them.
+    auto&      matrix = screen.camera.worldMatrixStack->getTop()._m.get();
+    auto const before = std::exchange(matrix, gWorldMatrix);
+    for (std::size_t layer = 0; layer < static_cast<std::size_t>(BlockRenderLayer::RenderlayerCount); ++layer)
+        if (!drawLayer(screen, *use, queue, layer)) break;
+    screen.camera.worldMatrixStack->getTop()._m = before;
 }
 
 } // namespace bbbe::render
